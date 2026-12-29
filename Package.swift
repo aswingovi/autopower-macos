@@ -21,7 +21,6 @@ let package = Package(
             name: "AutoPowerCore",
             linkerSettings: [
                 .linkedFramework("IOKit"),
-                .linkedFramework("CoreGraphics"),
                 .linkedFramework("AppKit")
             ]
         ),

@@ -55,45 +55,6 @@ public enum PowerModeOrigin: String, Equatable, Sendable {
     case external
 }
 
-public enum TriggerPolicy: String, CaseIterable, Equatable, Sendable {
-    case idleOnly
-    case lowCPUOnly
-    case either
-    case both
-
-    public var displayName: String {
-        switch self {
-        case .idleOnly:
-            return "Idle Only"
-        case .lowCPUOnly:
-            return "Low CPU Only"
-        case .either:
-            return "Either (Idle or CPU)"
-        case .both:
-            return "Both (Idle & CPU)"
-        }
-    }
-
-    public var shortName: String {
-        switch self {
-        case .idleOnly:
-            return "Idle"
-        case .lowCPUOnly:
-            return "Low CPU"
-        case .either:
-            return "Either"
-        case .both:
-            return "Both"
-        }
-    }
-}
-
-public enum AutoLowPowerReason: String, Equatable, Sendable {
-    case idle
-    case lowCPU
-    case both
-}
-
 public struct PowerTransitionEvent: Equatable, Sendable {
     public let targetMode: PowerMode
     public let title: String
@@ -120,17 +81,13 @@ public struct PowerModeSnapshot: Equatable, Sendable {
 
 public protocol AutoPowerSettingsStore: AnyObject {
     var isEnabled: Bool { get set }
-    var inactivityThresholdSeconds: TimeInterval { get set }
-    var includeMouseActivity: Bool { get set }
     var didAutoPowerEnableLowPowerMode: Bool { get set }
 
-    // Low-CPU trigger settings
-    var isLowCPUTriggerEnabled: Bool { get set }
+    // CPU-only trigger settings
     var cpuThresholdPercent: Double { get set }
     var cpuWakeThresholdPercent: Double { get set }
     var cpuSustainedDurationSeconds: TimeInterval { get set }
     var cpuSpikeCooldownSeconds: TimeInterval { get set }
-    var triggerPolicy: TriggerPolicy { get set }
 
     // Notifications
     var isNotificationsEnabled: Bool { get set }
@@ -145,10 +102,6 @@ public protocol AutoPowerSettingsStore: AnyObject {
 }
 
 public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
-    public static let defaultThresholdSeconds: TimeInterval = 300 // 5 minutes
-    public static let minThresholdSeconds: TimeInterval = 10
-    public static let maxThresholdSeconds: TimeInterval = 7200 // 2 hours
-
     public static let defaultCPUThresholdPercent: Double = 60.0
     public static let minCPUThresholdPercent: Double = 5.0
     public static let maxCPUThresholdPercent: Double = 89.0
@@ -180,16 +133,12 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
 
     private enum Keys {
         static let isEnabled = "AutoPower.isEnabled"
-        static let inactivityThresholdSeconds = "AutoPower.inactivityThresholdSeconds"
-        static let includeMouseActivity = "AutoPower.includeMouseActivity"
         static let didAutoPowerEnableLowPowerMode = "AutoPower.didAutoPowerEnableLowPowerMode"
 
-        static let isLowCPUTriggerEnabled = "AutoPower.isLowCPUTriggerEnabled"
         static let cpuThresholdPercent = "AutoPower.cpuThresholdPercent"
         static let cpuWakeThresholdPercent = "AutoPower.cpuWakeThresholdPercent"
         static let cpuSustainedDurationSeconds = "AutoPower.cpuSustainedDurationSeconds"
         static let cpuSpikeCooldownSeconds = "AutoPower.cpuSpikeCooldownSeconds"
-        static let triggerPolicy = "AutoPower.triggerPolicy"
 
         static let isNotificationsEnabled = "AutoPower.isNotificationsEnabled"
 
@@ -207,15 +156,11 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
         self.defaults = defaults
         defaults.register(defaults: [
             Keys.isEnabled: true,
-            Keys.inactivityThresholdSeconds: Self.defaultThresholdSeconds,
-            Keys.includeMouseActivity: false,
             Keys.didAutoPowerEnableLowPowerMode: false,
-            Keys.isLowCPUTriggerEnabled: false,
             Keys.cpuThresholdPercent: Self.defaultCPUThresholdPercent,
             Keys.cpuWakeThresholdPercent: Self.defaultWakeThreshold(for: Self.defaultCPUThresholdPercent),
             Keys.cpuSustainedDurationSeconds: Self.defaultCPUSustainedSeconds,
             Keys.cpuSpikeCooldownSeconds: Self.defaultCPUSpikeCooldownSeconds,
-            Keys.triggerPolicy: TriggerPolicy.either.rawValue,
             Keys.isNotificationsEnabled: true,
             Keys.assumedDeltaWatts: Self.defaultAssumedDeltaWatts,
             Keys.gridEmissionFactorGramsPerKWh: Self.defaultGridEmissionFactor,
@@ -226,42 +171,18 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
         ])
     }
 
+    public static func defaultWakeThreshold(for lowThreshold: Double) -> Double {
+        min(maxCPUWakeThresholdPercent, max(lowThreshold + 1.0, lowThreshold + defaultCPUWakeHysteresisDelta))
+    }
+
     public var isEnabled: Bool {
         get { defaults.bool(forKey: Keys.isEnabled) }
         set { defaults.set(newValue, forKey: Keys.isEnabled) }
     }
 
-    public var inactivityThresholdSeconds: TimeInterval {
-        get {
-            let stored = defaults.double(forKey: Keys.inactivityThresholdSeconds)
-            if stored <= 0 {
-                return Self.defaultThresholdSeconds
-            }
-            return min(max(stored, Self.minThresholdSeconds), Self.maxThresholdSeconds)
-        }
-        set {
-            let clamped = min(max(newValue, Self.minThresholdSeconds), Self.maxThresholdSeconds)
-            defaults.set(clamped, forKey: Keys.inactivityThresholdSeconds)
-        }
-    }
-
-    public var includeMouseActivity: Bool {
-        get { defaults.bool(forKey: Keys.includeMouseActivity) }
-        set { defaults.set(newValue, forKey: Keys.includeMouseActivity) }
-    }
-
     public var didAutoPowerEnableLowPowerMode: Bool {
         get { defaults.bool(forKey: Keys.didAutoPowerEnableLowPowerMode) }
         set { defaults.set(newValue, forKey: Keys.didAutoPowerEnableLowPowerMode) }
-    }
-
-    public var isLowCPUTriggerEnabled: Bool {
-        get { defaults.bool(forKey: Keys.isLowCPUTriggerEnabled) }
-        set { defaults.set(newValue, forKey: Keys.isLowCPUTriggerEnabled) }
-    }
-
-    public static func defaultWakeThreshold(for lowThreshold: Double) -> Double {
-        min(maxCPUWakeThresholdPercent, max(lowThreshold + 1.0, lowThreshold + defaultCPUWakeHysteresisDelta))
     }
 
     public var cpuThresholdPercent: Double {
@@ -311,19 +232,6 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
         set {
             let clamped = min(max(newValue, Self.minCPUSpikeCooldownSeconds), Self.maxCPUSpikeCooldownSeconds)
             defaults.set(clamped, forKey: Keys.cpuSpikeCooldownSeconds)
-        }
-    }
-
-    public var triggerPolicy: TriggerPolicy {
-        get {
-            guard let raw = defaults.string(forKey: Keys.triggerPolicy),
-                  let policy = TriggerPolicy(rawValue: raw) else {
-                return .either
-            }
-            return policy
-        }
-        set {
-            defaults.set(newValue.rawValue, forKey: Keys.triggerPolicy)
         }
     }
 

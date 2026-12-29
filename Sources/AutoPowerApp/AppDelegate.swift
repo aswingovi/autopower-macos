@@ -30,13 +30,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         let powerManager = SystemPowerManager(logger: logger)
-        let inputMonitor = GlobalInputActivityMonitor(logger: logger)
         let powerSourceMonitor = SystemPowerSourceMonitor(logger: logger)
         let cpuMonitor = HostCPUUsageMonitor(logger: logger)
 
         controller = AutoPowerController(
             powerManager: powerManager,
-            inputMonitor: inputMonitor,
             powerSourceMonitor: powerSourceMonitor,
             cpuMonitor: cpuMonitor,
             settings: settings,
@@ -130,7 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if !state.isEnabled {
             symbolName = "bolt.slash"
             description = "AutoPower Disabled"
-        } else if !state.hasInputMonitoringPermission || !state.isAuthorizedForPowerControl {
+        } else if !state.isAuthorizedForPowerControl {
             symbolName = "exclamationmark.triangle"
             description = "AutoPower Setup Needed"
         } else if state.powerSource == .acPower {
@@ -157,9 +155,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     // MARK: - ViewModel Actions
 
     private func bindViewModelActions() {
-        viewModel.onRequestCustomThreshold = { [weak self] in
-            self?.handleCustomThreshold()
-        }
         viewModel.onRequestCustomCPUThreshold = { [weak self] in
             self?.handleCustomCPUThreshold()
         }
@@ -168,12 +163,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         viewModel.onRequestRevokePower = { [weak self] in
             self?.handleRevokePowerControl()
-        }
-        viewModel.onRequestGrantInputPermission = { [weak self] in
-            self?.handleGrantInputPermission()
-        }
-        viewModel.onRequestOpenInputSettings = { [weak self] in
-            self?.openInputMonitoringSettings()
         }
         viewModel.onRequestOpenDiagnosticLog = { [weak self] in
             self?.handleOpenDiagnosticLog()
@@ -189,37 +178,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         viewModel.onAlert = { [weak self] title, message in
             self?.showInfoAlert(title: title, message: message)
         }
-    }
-
-    private func handleCustomThreshold() {
-        popover.performClose(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.messageText = "Custom Inactivity Threshold"
-        alert.informativeText = "Enter keyboard inactivity duration in minutes (e.g. 5, 0.5 for 30 seconds, up to 120):"
-        alert.alertStyle = .informational
-        alert.addButton(withTitle: "Set Threshold")
-        alert.addButton(withTitle: "Cancel")
-
-        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
-        let currentMinutes = controller.state.inactivityThresholdSeconds / 60.0
-        input.stringValue = currentMinutes.truncatingRemainder(dividingBy: 1) == 0
-            ? String(Int(currentMinutes))
-            : String(format: "%.1f", currentMinutes)
-        alert.accessoryView = input
-
-        let response = alert.runModal()
-        guard response == .alertFirstButtonReturn else { return }
-
-        let raw = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let minutes = Double(raw), minutes >= (10.0 / 60.0), minutes <= 120.0 else {
-            showInfoAlert(
-                title: "Invalid Threshold",
-                message: "Please enter a number between 0.2 (12 seconds) and 120 minutes."
-            )
-            return
-        }
-        controller.setInactivityThreshold(seconds: (minutes * 60.0).rounded())
     }
 
     private func handleCustomCPUThreshold() {
@@ -250,24 +208,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         controller.setCPUThreshold(percent: value.rounded(), syncDefaultWakeThreshold: true)
     }
 
-    private func handleGrantInputPermission() {
-        popover.performClose(nil)
-        let granted = controller.requestInputMonitoringPermission()
-        if !granted {
-            openInputMonitoringSettings()
-            showInfoAlert(
-                title: "Enable Input Monitoring",
-                message: "Enable AutoPower in System Settings → Privacy & Security → Input Monitoring.\n\nIf AutoPower is already checked after an update, toggle it off and back on, then relaunch AutoPower."
-            )
-        }
-    }
-
-    private func openInputMonitoringSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
     private func handleAuthorizePowerControl() {
         popover.performClose(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -280,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         • /usr/bin/pmset -b lowpowermode 0
         • /usr/bin/pmset -b lowpowermode 1
 
-        You will only be asked for your administrator password once, and you can revoke it anytime from Setup & Diagnostics or the uninstall script.
+        You will only be asked for your administrator password once, and you can revoke it anytime from Diagnostics or the uninstall script.
         """
         confirm.addButton(withTitle: "Authorize")
         confirm.addButton(withTitle: "Cancel")

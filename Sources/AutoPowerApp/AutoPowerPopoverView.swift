@@ -5,14 +5,6 @@ struct AutoPowerPopoverView: View {
     @ObservedObject var vm: AutoPowerViewModel
     @State private var showEstimatorSettings = false
 
-    private let idlePresets: [(label: String, seconds: TimeInterval)] = [
-        ("1m", 60),
-        ("2m", 120),
-        ("5m", 300),
-        ("10m", 600),
-        ("15m", 900)
-    ]
-
     private let cpuPresets: [Double] = [15, 25, 40, 60, 75, 85]
 
     private let sustainedPresets: [(label: String, seconds: TimeInterval)] = [
@@ -35,9 +27,9 @@ struct AutoPowerPopoverView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             headerSection
-            setupBannersIfNeeded
+            setupBannerIfNeeded
             savingsCard
-            triggerControlsCard
+            cpuControlsCard
             footerSection
         }
         .padding(10)
@@ -103,10 +95,6 @@ struct AutoPowerPopoverView: View {
                         .foregroundStyle(vm.state.isInCPUCooldown ? .orange : .secondary)
                         .help("Host CPU usage over the last 5 seconds")
                 }
-
-                Text("Idle \(DurationFormatter.formatCompact(vm.idleDuration))")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
             }
 
             if let error = vm.state.lastError, !error.isEmpty {
@@ -123,55 +111,28 @@ struct AutoPowerPopoverView: View {
         }
     }
 
-    // MARK: - Setup Banners
+    // MARK: - Setup Banner
 
     @ViewBuilder
-    private var setupBannersIfNeeded: some View {
-        let needsInput = !vm.state.hasInputMonitoringPermission || (vm.state.isEnabled && !vm.state.isMonitoringInput)
-        let needsAuth = !vm.state.isAuthorizedForPowerControl
-
-        if needsInput || needsAuth {
-            VStack(spacing: 5) {
-                if needsInput {
-                    Button {
-                        vm.onRequestGrantInputPermission?()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "keyboard.badge.ellipsis")
-                            Text("Grant Input Monitoring Permission…")
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 9.5))
-                        }
-                        .font(.system(size: 10.5, weight: .medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .frame(maxWidth: .infinity)
-                        .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
+    private var setupBannerIfNeeded: some View {
+        if !vm.state.isAuthorizedForPowerControl {
+            Button {
+                vm.onRequestAuthorizePower?()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "lock.shield")
+                    Text("Authorize Power Control (One-Time)…")
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5))
                 }
-
-                if needsAuth {
-                    Button {
-                        vm.onRequestAuthorizePower?()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "lock.shield")
-                            Text("Authorize Power Control (One-Time)…")
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 9.5))
-                        }
-                        .font(.system(size: 10.5, weight: .medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .frame(maxWidth: .infinity)
-                        .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
+                .font(.system(size: 10.5, weight: .medium))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity)
+                .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
+            .buttonStyle(.plain)
         }
     }
 
@@ -205,7 +166,6 @@ struct AutoPowerPopoverView: View {
                 )
             }
 
-            // Lifetime cumulative strip
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Text("Lifetime (fun est.):")
@@ -295,49 +255,19 @@ struct AutoPowerPopoverView: View {
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
-    // MARK: - Trigger Controls Card
+    // MARK: - CPU-Only Trigger Controls
 
-    private var triggerControlsCard: some View {
+    private var cpuControlsCard: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("Idle Threshold")
-                    .font(.system(size: 11, weight: .semibold))
+                VStack(alignment: .leading, spacing: 0.5) {
+                    Text("CPU Power Trigger")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Sampled every 5s on battery only")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
-                Text(DurationFormatter.formatCompact(vm.state.inactivityThresholdSeconds))
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 4) {
-                ForEach(idlePresets, id: \.seconds) { preset in
-                    chipButton(
-                        title: preset.label,
-                        isSelected: Int(vm.state.inactivityThresholdSeconds.rounded()) == Int(preset.seconds)
-                    ) {
-                        vm.controller.setInactivityThreshold(seconds: preset.seconds)
-                    }
-                }
-                chipButton(
-                    title: "Custom",
-                    isSelected: !idlePresets.contains { Int($0.seconds) == Int(vm.state.inactivityThresholdSeconds.rounded()) }
-                ) {
-                    vm.onRequestCustomThreshold?()
-                }
-            }
-
-            HStack {
-                Toggle(isOn: Binding(
-                    get: { vm.state.includeMouseActivity },
-                    set: { vm.controller.setIncludeMouseActivity($0) }
-                )) {
-                    Text("Mouse counts as active")
-                        .font(.system(size: 10.5))
-                }
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
-
-                Spacer()
-
                 Toggle(isOn: Binding(
                     get: { vm.state.isNotificationsEnabled },
                     set: { enabled in
@@ -345,137 +275,102 @@ struct AutoPowerPopoverView: View {
                         vm.onNotificationsToggled?(enabled)
                     }
                 )) {
-                    Text("Notifications")
-                        .font(.system(size: 10.5))
+                    Text("Notify")
+                        .font(.system(size: 10))
                 }
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
             }
 
-            Divider()
-
-            HStack {
-                VStack(alignment: .leading, spacing: 0.5) {
-                    Text("Low-CPU Trigger")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("Sampled every 5s on battery only")
-                        .font(.system(size: 9))
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    Text("Enter Low Power ≤")
+                        .font(.system(size: 10))
+                    Spacer()
+                    Text("\(Int(vm.state.cpuThresholdPercent.rounded()))%")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
-                Spacer()
-                Toggle("", isOn: Binding(
-                    get: { vm.state.isLowCPUTriggerEnabled },
-                    set: { vm.controller.setLowCPUTriggerEnabled($0) }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
+                Slider(
+                    value: Binding(
+                        get: { vm.state.cpuThresholdPercent },
+                        set: { vm.controller.setCPUThreshold(percent: $0) }
+                    ),
+                    in: 5...89,
+                    step: 1
+                )
+                .controlSize(.mini)
+
+                HStack(spacing: 3) {
+                    ForEach(cpuPresets, id: \.self) { preset in
+                        chipButton(
+                            title: "\(Int(preset))%",
+                            isSelected: Int(vm.state.cpuThresholdPercent.rounded()) == Int(preset)
+                        ) {
+                            vm.controller.setCPUThreshold(percent: preset, syncDefaultWakeThreshold: true)
+                        }
+                    }
+                    chipButton(
+                        title: "…",
+                        isSelected: !cpuPresets.contains { Int($0) == Int(vm.state.cpuThresholdPercent.rounded()) }
+                    ) {
+                        vm.onRequestCustomCPUThreshold?()
+                    }
+                    .help("Enter custom CPU threshold (5%–89%)")
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                HStack {
+                    Text("Wake to Normal ≥ (5s)")
+                        .font(.system(size: 10))
+                    Spacer()
+                    Text("\(Int(vm.state.cpuWakeThresholdPercent.rounded()))%")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                let minWake = min(94.0, vm.state.cpuThresholdPercent + 1.0)
+                Slider(
+                    value: Binding(
+                        get: { max(minWake, vm.state.cpuWakeThresholdPercent) },
+                        set: { vm.controller.setCPUWakeThreshold(percent: $0) }
+                    ),
+                    in: minWake...95,
+                    step: 1
+                )
                 .controlSize(.mini)
             }
 
-            if vm.state.isLowCPUTriggerEnabled {
-                VStack(alignment: .leading, spacing: 6) {
-                    Picker("Policy", selection: Binding(
-                        get: { vm.state.triggerPolicy },
-                        set: { vm.controller.setTriggerPolicy($0) }
-                    )) {
-                        ForEach(TriggerPolicy.allCases, id: \.self) { policy in
-                            Text(policy.shortName).tag(policy)
-                        }
+            Text("60% is a practical heuristic, not a fixed Apple throttle limit.")
+                .font(.system(size: 8.5))
+                .foregroundStyle(.tertiary)
+
+            HStack(spacing: 3) {
+                Text("Sustain")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 40, alignment: .leading)
+                ForEach(sustainedPresets, id: \.seconds) { preset in
+                    chipButton(
+                        title: preset.label,
+                        isSelected: Int(vm.state.cpuSustainedDurationSeconds.rounded()) == Int(preset.seconds)
+                    ) {
+                        vm.controller.setCPUSustainedDuration(seconds: preset.seconds)
                     }
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
+                }
+            }
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text("Enter Low Power ≤")
-                                .font(.system(size: 10))
-                            Spacer()
-                            Text("\(Int(vm.state.cpuThresholdPercent.rounded()))%")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { vm.state.cpuThresholdPercent },
-                                set: { vm.controller.setCPUThreshold(percent: $0) }
-                            ),
-                            in: 5...89,
-                            step: 1
-                        )
-                        .controlSize(.mini)
-
-                        HStack(spacing: 3) {
-                            ForEach(cpuPresets, id: \.self) { preset in
-                                chipButton(
-                                    title: "\(Int(preset))%",
-                                    isSelected: Int(vm.state.cpuThresholdPercent.rounded()) == Int(preset)
-                                ) {
-                                    vm.controller.setCPUThreshold(percent: preset, syncDefaultWakeThreshold: true)
-                                }
-                            }
-                            chipButton(
-                                title: "…",
-                                isSelected: !cpuPresets.contains { Int($0) == Int(vm.state.cpuThresholdPercent.rounded()) }
-                            ) {
-                                vm.onRequestCustomCPUThreshold?()
-                            }
-                            .help("Enter custom CPU threshold (5%–89%)")
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack {
-                            Text("Wake to Normal ≥")
-                                .font(.system(size: 10))
-                            Spacer()
-                            Text("\(Int(vm.state.cpuWakeThresholdPercent.rounded()))%")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                        let minWake = min(94.0, vm.state.cpuThresholdPercent + 1.0)
-                        Slider(
-                            value: Binding(
-                                get: { max(minWake, vm.state.cpuWakeThresholdPercent) },
-                                set: { vm.controller.setCPUWakeThreshold(percent: $0) }
-                            ),
-                            in: minWake...95,
-                            step: 1
-                        )
-                        .controlSize(.mini)
-                    }
-
-                    Text("60% is a practical heuristic, not a fixed Apple throttle limit.")
-                        .font(.system(size: 8.5))
-                        .foregroundStyle(.tertiary)
-
-                    HStack(spacing: 3) {
-                        Text("Sustain")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 40, alignment: .leading)
-                        ForEach(sustainedPresets, id: \.seconds) { preset in
-                            chipButton(
-                                title: preset.label,
-                                isSelected: Int(vm.state.cpuSustainedDurationSeconds.rounded()) == Int(preset.seconds)
-                            ) {
-                                vm.controller.setCPUSustainedDuration(seconds: preset.seconds)
-                            }
-                        }
-                    }
-
-                    HStack(spacing: 3) {
-                        Text("Cooldown")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 48, alignment: .leading)
-                        ForEach(cooldownPresets, id: \.seconds) { preset in
-                            chipButton(
-                                title: preset.label,
-                                isSelected: Int(vm.state.cpuSpikeCooldownSeconds.rounded()) == Int(preset.seconds)
-                            ) {
-                                vm.controller.setCPUSpikeCooldown(seconds: preset.seconds)
-                            }
-                        }
+            HStack(spacing: 3) {
+                Text("Cooldown")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 48, alignment: .leading)
+                ForEach(cooldownPresets, id: \.seconds) { preset in
+                    chipButton(
+                        title: preset.label,
+                        isSelected: Int(vm.state.cpuSpikeCooldownSeconds.rounded()) == Int(preset.seconds)
+                    ) {
+                        vm.controller.setCPUSpikeCooldown(seconds: preset.seconds)
                     }
                 }
             }
@@ -507,11 +402,6 @@ struct AutoPowerPopoverView: View {
                 Spacer()
 
                 Menu {
-                    Text("Input Monitoring: \(vm.state.hasInputMonitoringPermission ? "Granted" : "Not Granted")")
-                    Button("Open Input Monitoring Settings…") {
-                        vm.onRequestOpenInputSettings?()
-                    }
-                    Divider()
                     Text("Power Control Auth: \(vm.state.isAuthorizedForPowerControl ? "Authorized" : "Not Authorized")")
                     Button("Authorize Power Control (One-Time)…") {
                         vm.onRequestAuthorizePower?()
@@ -550,14 +440,14 @@ struct AutoPowerPopoverView: View {
 
     private var statusSymbolName: String {
         if !vm.state.isEnabled { return "bolt.slash.fill" }
-        if !vm.state.hasInputMonitoringPermission || !vm.state.isAuthorizedForPowerControl { return "exclamationmark.triangle.fill" }
+        if !vm.state.isAuthorizedForPowerControl { return "exclamationmark.triangle.fill" }
         if vm.state.powerSource == .acPower { return "powerplug.fill" }
         return vm.state.batteryPowerMode == .lowPower ? "leaf.fill" : "bolt.fill"
     }
 
     private var statusTint: Color {
         if !vm.state.isEnabled { return .secondary }
-        if !vm.state.hasInputMonitoringPermission || !vm.state.isAuthorizedForPowerControl { return .orange }
+        if !vm.state.isAuthorizedForPowerControl { return .orange }
         if vm.state.powerSource == .acPower { return .orange }
         return vm.state.batteryPowerMode == .lowPower ? .green : .accentColor
     }

@@ -79,5 +79,4 @@ fi
 
 echo ""
 echo "Installation complete!"
-echo "Next step: Grant Input Monitoring permission if prompted:"
-echo "  System Settings -> Privacy & Security -> Input Monitoring -> enable AutoPower"
+echo "Open AutoPower from your menu bar to configure CPU thresholds or authorize power control."

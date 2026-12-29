@@ -5,7 +5,6 @@ import Foundation
 
 final class AutoPowerViewModel: ObservableObject {
     @Published var state: AutoPowerState
-    @Published var idleDuration: TimeInterval = 0
     @Published var liveSavings: DailySavingsSnapshot
     @Published var startAtLogin: Bool
     @Published var cpuUsageLast5Seconds: Double?
@@ -16,12 +15,9 @@ final class AutoPowerViewModel: ObservableObject {
     private var liveTimer: Timer?
     private var recentCPUTicks: [(date: Date, ticks: (user: UInt64, system: UInt64, idle: UInt64, nice: UInt64))] = []
 
-    var onRequestCustomThreshold: (() -> Void)?
     var onRequestCustomCPUThreshold: (() -> Void)?
     var onRequestAuthorizePower: (() -> Void)?
     var onRequestRevokePower: (() -> Void)?
-    var onRequestGrantInputPermission: (() -> Void)?
-    var onRequestOpenInputSettings: (() -> Void)?
     var onRequestOpenDiagnosticLog: (() -> Void)?
     var onRequestQuit: (() -> Void)?
     var onNotificationsToggled: ((Bool) -> Void)?
@@ -38,11 +34,11 @@ final class AutoPowerViewModel: ObservableObject {
         self.state = controller.state
         self.liveSavings = controller.currentSavingsSnapshot
         self.startAtLogin = loginItemManager.isEnabled
+        self.cpuUsageLast5Seconds = controller.state.latestCPUUsagePercent
     }
 
     func applyState(_ newState: AutoPowerState) {
         state = newState
-        idleDuration = controller.currentInactivityDuration
         liveSavings = controller.currentSavingsSnapshot
         startAtLogin = loginItemManager.isEnabled
         if cpuUsageLast5Seconds == nil, let latest = newState.latestCPUUsagePercent {
@@ -60,7 +56,6 @@ final class AutoPowerViewModel: ObservableObject {
 
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self else { return }
-            self.idleDuration = self.controller.currentInactivityDuration
             self.liveSavings = self.controller.currentSavingsSnapshot
             self.sampleLive5sCPU()
         }
@@ -79,7 +74,7 @@ final class AutoPowerViewModel: ObservableObject {
         let now = Date()
         recentCPUTicks.append((now, ticks))
 
-        // Keep samples within ~6 seconds so we always have a clean 5-second trailing window.
+        // Keep samples within ~5.5 seconds for a clean trailing 5-second rolling average.
         let cutoff = now.addingTimeInterval(-5.5)
         while recentCPUTicks.count > 2, let first = recentCPUTicks.first, first.date < cutoff {
             recentCPUTicks.removeFirst()
