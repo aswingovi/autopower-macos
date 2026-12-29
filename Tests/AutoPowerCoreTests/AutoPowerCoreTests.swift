@@ -1,0 +1,561 @@
+import AutoPowerCore
+import Foundation
+import XCTest
+
+private final class MockPowerManager: PowerManaging {
+    var batteryMode: PowerMode = .normal
+    var acMode: PowerMode = .normal
+    var systemLowPowerEnabled: Bool = false
+    var authorized: Bool = true
+    var setModeCalls: [PowerMode] = []
+    var shouldFailNextSetWith: Error?
+
+    func readCurrentState() -> PowerModeSnapshot {
+        PowerModeSnapshot(
+            batteryMode: batteryMode,
+            acMode: acMode,
+            systemLowPowerEnabled: systemLowPowerEnabled
+        )
+    }
+
+    func isAuthorizedForPowerControl() -> Bool {
+        authorized
+    }
+
+    func setBatteryPowerMode(_ mode: PowerMode) throws {
+        if let error = shouldFailNextSetWith {
+            shouldFailNextSetWith = nil
+            throw error
+        }
+        setModeCalls.append(mode)
+        batteryMode = mode
+        systemLowPowerEnabled = (mode == .lowPower)
+    }
+
+    func installOneTimeAuthorization() throws {
+        authorized = true
+    }
+
+    func revokeOneTimeAuthorization() throws {
+        authorized = false
+    }
+}
+
+private final class MockInputMonitor: InputMonitoring {
+    var includeMouseActivity: Bool = false
+    var isMonitoring: Bool = false
+    var hasInputMonitoringPermission: Bool = true
+    var onActivity: ((InputEventKind) -> Void)?
+
+    @discardableResult
+    func start() -> Bool {
+        guard hasInputMonitoringPermission else {
+            isMonitoring = false
+            return false
+        }
+        isMonitoring = true
+        return true
+    }
+
+    func stop() {
+        isMonitoring = false
+    }
+
+    @discardableResult
+    func requestPermission() -> Bool {
+        hasInputMonitoringPermission
+    }
+
+    func emit(_ kind: InputEventKind) {
+        onActivity?(kind)
+    }
+}
+
+private final class MockPowerSourceMonitor: PowerSourceMonitoring {
+    var currentPowerSource: PowerSource = .battery
+    var onPowerSourceChanged: ((PowerSource) -> Void)?
+    var onSystemPowerStateChanged: ((Bool) -> Void)?
+    var onSystemWillSleep: (() -> Void)?
+    var onSystemDidWake: (() -> Void)?
+
+    func start() {}
+    func stop() {}
+
+    func simulatePowerSource(_ source: PowerSource) {
+        currentPowerSource = source
+        onPowerSourceChanged?(source)
+    }
+
+    func simulateSleep() {
+        onSystemWillSleep?()
+    }
+
+    func simulateWake() {
+        onSystemDidWake?()
+    }
+}
+
+private final class MockCPUMonitor: CPUUsageMonitoring {
+    var latestUsagePercent: Double?
+    var isMonitoring: Bool = false
+    var onSample: ((Double) -> Void)?
+
+    func start(interval: TimeInterval) {
+        isMonitoring = true
+    }
+
+    func stop() {
+        isMonitoring = false
+    }
+
+    func emit(usagePercent: Double) {
+        latestUsagePercent = usagePercent
+        onSample?(usagePercent)
+    }
+}
+
+private final class InMemorySettingsStore: AutoPowerSettingsStore {
+    var isEnabled: Bool = true
+    var inactivityThresholdSeconds: TimeInterval = 300
+    var includeMouseActivity: Bool = false
+    var didAutoPowerEnableLowPowerMode: Bool = false
+
+    var isLowCPUTriggerEnabled: Bool = false
+    var cpuThresholdPercent: Double = 15.0
+    var cpuSustainedDurationSeconds: TimeInterval = 60.0
+    var cpuSpikeCooldownSeconds: TimeInterval = 30.0
+    var triggerPolicy: TriggerPolicy = .either
+
+    var assumedDeltaWatts: Double = 2.5
+    var gridEmissionFactorGramsPerKWh: Double = 708.0
+    var nominalPackWattHours: Double = 52.6
+    var savingsDayKey: String = ""
+    var dailyAutoLowPowerSeconds: TimeInterval = 0
+}
+
+private final class FakeOneShotTimerScheduler: OneShotTimerScheduling {
+    private(set) var scheduledDelay: TimeInterval?
+    private var handler: (() -> Void)?
+
+    var isScheduled: Bool {
+        handler != nil
+    }
+
+    func schedule(after delay: TimeInterval, handler: @escaping () -> Void) {
+        self.scheduledDelay = delay
+        self.handler = handler
+    }
+
+    func cancel() {
+        scheduledDelay = nil
+        handler = nil
+    }
+
+    func fire() {
+        guard let currentHandler = handler else { return }
+        scheduledDelay = nil
+        handler = nil
+        currentHandler()
+    }
+}
+
+final class AutoPowerCoreTests: XCTestCase {
+    private var currentTime = Date(timeIntervalSince1970: 1_767_000_000)
+
+    private func utcCalendar() -> Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        return cal
+    }
+
+    private func makeHarness(
+        batteryMode: PowerMode = .normal,
+        powerSource: PowerSource = .battery,
+        threshold: TimeInterval = 300,
+        includeMouse: Bool = false,
+        lowCPUEnabled: Bool = false,
+        triggerPolicy: TriggerPolicy = .either,
+        cpuThreshold: Double = 15.0,
+        cpuSustained: TimeInterval = 60.0,
+        cpuCooldown: TimeInterval = 30.0,
+        calendar: Calendar? = nil
+    ) -> (
+        controller: AutoPowerController,
+        power: MockPowerManager,
+        input: MockInputMonitor,
+        source: MockPowerSourceMonitor,
+        cpu: MockCPUMonitor,
+        settings: InMemorySettingsStore,
+        timer: FakeOneShotTimerScheduler
+    ) {
+        let power = MockPowerManager()
+        power.batteryMode = batteryMode
+        power.systemLowPowerEnabled = (batteryMode == .lowPower)
+
+        let input = MockInputMonitor()
+        let source = MockPowerSourceMonitor()
+        source.currentPowerSource = powerSource
+        let cpu = MockCPUMonitor()
+
+        let settings = InMemorySettingsStore()
+        settings.inactivityThresholdSeconds = threshold
+        settings.includeMouseActivity = includeMouse
+        settings.isLowCPUTriggerEnabled = lowCPUEnabled
+        settings.triggerPolicy = triggerPolicy
+        settings.cpuThresholdPercent = cpuThreshold
+        settings.cpuSustainedDurationSeconds = cpuSustained
+        settings.cpuSpikeCooldownSeconds = cpuCooldown
+
+        let timer = FakeOneShotTimerScheduler()
+        let logger = DiagnosticsLogger(logDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("AutoPowerTests"))
+
+        let controller = AutoPowerController(
+            powerManager: power,
+            inputMonitor: input,
+            powerSourceMonitor: source,
+            cpuMonitor: cpu,
+            settings: settings,
+            timerScheduler: timer,
+            calendar: calendar ?? utcCalendar(),
+            logger: logger,
+            now: { [unowned self] in self.currentTime },
+            executePowerCommandsSynchronously: true
+        )
+        return (controller, power, input, source, cpu, settings, timer)
+    }
+
+    // MARK: - Core Idle & Power Tests
+
+    func testSwitchesToLowPowerAfterFiveMinutesInactivityAndReturnsOnKeypress() {
+        let h = makeHarness(batteryMode: .normal, powerSource: .battery, threshold: 300)
+        h.controller.start()
+
+        XCTAssertTrue(h.timer.isScheduled)
+        XCTAssertEqual(h.timer.scheduledDelay ?? 0, 300, accuracy: 0.01)
+        XCTAssertEqual(h.power.setModeCalls, [])
+        XCTAssertFalse(h.cpu.isMonitoring)
+
+        currentTime = currentTime.addingTimeInterval(300)
+        h.timer.fire()
+
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+        XCTAssertEqual(h.controller.state.batteryPowerMode, .lowPower)
+        XCTAssertTrue(h.settings.didAutoPowerEnableLowPowerMode)
+
+        currentTime = currentTime.addingTimeInterval(15)
+        h.input.emit(.keyboard)
+
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
+        XCTAssertEqual(h.controller.state.batteryPowerMode, .normal)
+        XCTAssertFalse(h.settings.didAutoPowerEnableLowPowerMode)
+        XCTAssertTrue(h.timer.isScheduled)
+    }
+
+    func testKeyboardActivityResetsInactivityWithoutRedundantPmsetCalls() {
+        let h = makeHarness(batteryMode: .normal, powerSource: .battery, threshold: 300)
+        h.controller.start()
+
+        currentTime = currentTime.addingTimeInterval(200)
+        h.input.emit(.keyboard)
+        XCTAssertEqual(h.power.setModeCalls, [])
+
+        currentTime = currentTime.addingTimeInterval(100)
+        h.timer.fire()
+
+        XCTAssertEqual(h.power.setModeCalls, [])
+        XCTAssertTrue(h.timer.isScheduled)
+        XCTAssertEqual(h.timer.scheduledDelay ?? 0, 200, accuracy: 0.01)
+
+        currentTime = currentTime.addingTimeInterval(200)
+        h.timer.fire()
+
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+    }
+
+    func testMouseActivityIgnoredByDefaultAndHonoredWhenEnabled() {
+        let h = makeHarness(batteryMode: .lowPower, powerSource: .battery, threshold: 300, includeMouse: false)
+        h.controller.start()
+
+        h.input.emit(.mouse)
+        XCTAssertEqual(h.power.setModeCalls, [])
+        XCTAssertEqual(h.controller.state.batteryPowerMode, .lowPower)
+
+        h.controller.setIncludeMouseActivity(true)
+        h.input.emit(.mouse)
+        XCTAssertEqual(h.power.setModeCalls, [.normal])
+        XCTAssertEqual(h.controller.state.batteryPowerMode, .normal)
+    }
+
+    func testRestoresNormalOnDisableAndExitOnlyWhenAutoPowerEnabledLowPower() {
+        let h = makeHarness(batteryMode: .normal, powerSource: .battery, threshold: 300)
+        h.controller.start()
+
+        currentTime = currentTime.addingTimeInterval(300)
+        h.timer.fire()
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+        XCTAssertTrue(h.settings.didAutoPowerEnableLowPowerMode)
+
+        h.controller.setEnabled(false)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
+        XCTAssertFalse(h.settings.didAutoPowerEnableLowPowerMode)
+
+        h.controller.setEnabled(true)
+        h.controller.setManualPowerMode(.lowPower)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal, .lowPower])
+        XCTAssertFalse(h.settings.didAutoPowerEnableLowPowerMode)
+
+        h.controller.shutdown()
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal, .lowPower])
+    }
+
+    func testRestoresNormalOnShutdownWhenAutoPowerEnabledLowPower() {
+        let h = makeHarness(batteryMode: .normal, powerSource: .battery, threshold: 300)
+        h.controller.start()
+
+        currentTime = currentTime.addingTimeInterval(300)
+        h.timer.fire()
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+
+        h.controller.shutdown()
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
+        XCTAssertFalse(h.settings.didAutoPowerEnableLowPowerMode)
+    }
+
+    func testACAndBatteryPowerTransitions() {
+        let h = makeHarness(batteryMode: .normal, powerSource: .battery, threshold: 300, lowCPUEnabled: true, triggerPolicy: .either)
+        h.controller.start()
+        XCTAssertTrue(h.cpu.isMonitoring)
+
+        currentTime = currentTime.addingTimeInterval(300)
+        h.timer.fire()
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+
+        // AC pauses CPU monitor and restores Normal
+        h.source.simulatePowerSource(.acPower)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
+        XCTAssertFalse(h.timer.isScheduled)
+        XCTAssertFalse(h.cpu.isMonitoring)
+
+        currentTime = currentTime.addingTimeInterval(60)
+        h.input.emit(.keyboard)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
+
+        // Battery resumes CPU monitor and timer
+        currentTime = currentTime.addingTimeInterval(10)
+        h.source.simulatePowerSource(.battery)
+        XCTAssertTrue(h.cpu.isMonitoring)
+        XCTAssertTrue(h.timer.isScheduled)
+        XCTAssertEqual(h.timer.scheduledDelay ?? 0, 290, accuracy: 0.01)
+    }
+
+    func testSleepAndWakeHandling() {
+        let h = makeHarness(batteryMode: .normal, powerSource: .battery, threshold: 300, lowCPUEnabled: true, triggerPolicy: .either)
+        h.controller.start()
+        XCTAssertTrue(h.timer.isScheduled)
+        XCTAssertTrue(h.cpu.isMonitoring)
+
+        h.source.simulateSleep()
+        XCTAssertFalse(h.timer.isScheduled)
+        XCTAssertFalse(h.cpu.isMonitoring)
+
+        currentTime = currentTime.addingTimeInterval(3600)
+        h.source.simulateWake()
+        XCTAssertEqual(h.power.setModeCalls, [])
+        XCTAssertTrue(h.timer.isScheduled)
+        XCTAssertTrue(h.cpu.isMonitoring)
+        XCTAssertEqual(h.timer.scheduledDelay ?? 0, 300, accuracy: 0.01)
+    }
+
+    func testPmsetCustomOutputParser() {
+        let sample = """
+        Battery Power:
+         Sleep On Power Button 1
+         lowpowermode         1
+         displaysleep         2
+        AC Power:
+         Sleep On Power Button 1
+         lowpowermode         0
+         displaysleep         10
+        """
+
+        let parsed = PmsetParser.parseCustomOutput(sample)
+        XCTAssertEqual(parsed.battery, .lowPower)
+        XCTAssertEqual(parsed.ac, .normal)
+    }
+
+    // MARK: - Low-CPU Trigger, Hysteresis, Cooldown & Policy Tests
+
+    func testLowCPUOnlyPolicyTriggersAfterSustainedLowUsageAndWakesOnKeypress() {
+        let h = makeHarness(
+            batteryMode: .normal,
+            powerSource: .battery,
+            threshold: 300,
+            lowCPUEnabled: true,
+            triggerPolicy: .lowCPUOnly,
+            cpuThreshold: 15.0,
+            cpuSustained: 60.0,
+            cpuCooldown: 30.0
+        )
+        h.controller.start()
+        XCTAssertTrue(h.cpu.isMonitoring)
+        XCTAssertFalse(h.timer.isScheduled) // Idle timer not needed in lowCPUOnly
+
+        // Start sustained low-CPU window at t=0
+        h.cpu.emit(usagePercent: 10.0)
+        XCTAssertEqual(h.power.setModeCalls, [])
+
+        // At t=50s still below sustained 60s
+        currentTime = currentTime.addingTimeInterval(50)
+        h.cpu.emit(usagePercent: 12.0)
+        XCTAssertEqual(h.power.setModeCalls, [])
+
+        // At t=60s sustained threshold met -> switches to Low Power Mode
+        currentTime = currentTime.addingTimeInterval(10)
+        h.cpu.emit(usagePercent: 11.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+        XCTAssertEqual(h.controller.state.autoLowPowerReason, .lowCPU)
+
+        // Immediate keypress wake snaps back to Normal Power Mode
+        currentTime = currentTime.addingTimeInterval(5)
+        h.input.emit(.keyboard)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
+        XCTAssertEqual(h.controller.state.batteryPowerMode, .normal)
+    }
+
+    func testCPUSpikeHysteresisAndCooldownPreventsFlapping() {
+        let h = makeHarness(
+            batteryMode: .normal,
+            powerSource: .battery,
+            lowCPUEnabled: true,
+            triggerPolicy: .lowCPUOnly,
+            cpuThreshold: 15.0,
+            cpuSustained: 60.0,
+            cpuCooldown: 30.0
+        )
+        h.controller.start()
+
+        // Enter Low Power Mode after 60s of <= 15% CPU
+        h.cpu.emit(usagePercent: 10.0)
+        currentTime = currentTime.addingTimeInterval(60)
+        h.cpu.emit(usagePercent: 12.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+
+        // 18% is inside the 5% hysteresis deadband (15%..20%) -> does NOT wake/flap
+        currentTime = currentTime.addingTimeInterval(10)
+        h.cpu.emit(usagePercent: 18.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+
+        // 22% >= 20% spike threshold -> wakes to Normal & starts 30s cooldown
+        currentTime = currentTime.addingTimeInterval(5)
+        h.cpu.emit(usagePercent: 22.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
+        XCTAssertTrue(h.controller.isInCPUCooldown)
+
+        // Drop back to 8% during cooldown (t+10s) -> must NOT start sustained timer yet
+        currentTime = currentTime.addingTimeInterval(10)
+        h.cpu.emit(usagePercent: 8.0)
+        XCTAssertTrue(h.controller.isInCPUCooldown)
+
+        // Cooldown ends at t+30s; first sample after cooldown starts fresh 60s window
+        currentTime = currentTime.addingTimeInterval(25) // total 35s since spike
+        h.cpu.emit(usagePercent: 8.0)
+        XCTAssertFalse(h.controller.isInCPUCooldown)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
+
+        // After 60s sustained post-cooldown -> re-enters Low Power Mode cleanly
+        currentTime = currentTime.addingTimeInterval(60)
+        h.cpu.emit(usagePercent: 8.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal, .lowPower])
+    }
+
+    func testBothPolicyRequiresBothIdleAndSustainedLowCPU() {
+        let h = makeHarness(
+            batteryMode: .normal,
+            powerSource: .battery,
+            threshold: 300,
+            lowCPUEnabled: true,
+            triggerPolicy: .both,
+            cpuThreshold: 15.0,
+            cpuSustained: 60.0
+        )
+        h.controller.start()
+
+        // Sustained low CPU alone (at t=60s, idle < 300s) does NOT trigger
+        h.cpu.emit(usagePercent: 10.0)
+        currentTime = currentTime.addingTimeInterval(60)
+        h.cpu.emit(usagePercent: 10.0)
+        XCTAssertEqual(h.power.setModeCalls, [])
+
+        // CPU spikes at t=290s, then idle timer fires at t=300s -> idle met, CPU NOT met -> still Normal
+        currentTime = currentTime.addingTimeInterval(230)
+        h.cpu.emit(usagePercent: 30.0)
+        currentTime = currentTime.addingTimeInterval(10)
+        h.timer.fire()
+        XCTAssertEqual(h.power.setModeCalls, [])
+
+        // After cooldown (30s) + 60s low CPU while still idle -> both met -> switches to Low Power!
+        currentTime = currentTime.addingTimeInterval(35)
+        h.cpu.emit(usagePercent: 10.0)
+        currentTime = currentTime.addingTimeInterval(60)
+        h.cpu.emit(usagePercent: 10.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+        XCTAssertEqual(h.controller.state.autoLowPowerReason, .both)
+    }
+
+    // MARK: - Daily Savings Estimator & Midnight Rollover Tests
+
+    func testDailySavingsAccumulatesAutoPowerOnlyAndExcludesManualAndSleep() {
+        let cal = utcCalendar()
+        currentTime = cal.date(from: DateComponents(year: 2026, month: 12, day: 29, hour: 10, minute: 0, second: 0))!
+        let h = makeHarness(batteryMode: .normal, powerSource: .battery, threshold: 300, calendar: cal)
+        h.controller.start()
+
+        // Trigger AutoPower Low Power Mode at 10:05
+        currentTime = currentTime.addingTimeInterval(300)
+        h.timer.fire()
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+
+        // Stay in AutoPower LPM for 1 hour (3600s) -> 2.5 Wh, ~4.75% of 52.6 Wh, 1.77 gCO2
+        currentTime = currentTime.addingTimeInterval(3600)
+        let snap1 = h.controller.currentSavingsSnapshot
+        XCTAssertEqual(snap1.autoLowPowerSeconds, 3600, accuracy: 0.1)
+        XCTAssertEqual(snap1.estimatedWattHoursSaved, 2.5, accuracy: 0.001)
+        XCTAssertEqual(snap1.estimatedBatteryPercentSaved, (2.5 / 52.6) * 100.0, accuracy: 0.01)
+        XCTAssertEqual(snap1.estimatedCO2GramsSaved, (2.5 / 1000.0) * 708.0, accuracy: 0.001)
+
+        // System sleeps for 2 hours -> sleep MUST NOT add to savings!
+        h.source.simulateSleep()
+        currentTime = currentTime.addingTimeInterval(7200)
+        h.source.simulateWake()
+        XCTAssertEqual(h.controller.currentSavingsSnapshot.autoLowPowerSeconds, 3600, accuracy: 0.1)
+
+        // Keypress returns to Normal
+        h.input.emit(.keyboard)
+
+        // User manually enables Low Power Mode for 30 min -> MUST NOT add to AutoPower savings!
+        h.controller.setManualPowerMode(.lowPower)
+        currentTime = currentTime.addingTimeInterval(1800)
+        XCTAssertEqual(h.controller.currentSavingsSnapshot.autoLowPowerSeconds, 3600, accuracy: 0.1)
+    }
+
+    func testDailySavingsResetsCleanlyAtLocalMidnight() {
+        let cal = utcCalendar()
+        let settings = InMemorySettingsStore()
+        let tracker = DailySavingsTracker(settings: settings, calendar: cal)
+
+        let beforeMidnight = cal.date(from: DateComponents(year: 2026, month: 12, day: 29, hour: 23, minute: 50, second: 0))!
+        let afterMidnight = cal.date(from: DateComponents(year: 2026, month: 12, day: 30, hour: 0, minute: 15, second: 0))!
+
+        tracker.beginAutoLowPowerSession(at: beforeMidnight)
+        // At 23:55 -> 5 minutes recorded for Dec 29
+        let dec29Snap = tracker.snapshot(at: beforeMidnight.addingTimeInterval(300))
+        XCTAssertEqual(dec29Snap.dayKey, "2026-12-29")
+        XCTAssertEqual(dec29Snap.autoLowPowerSeconds, 300, accuracy: 0.1)
+
+        // Session ends at 00:15 on Dec 30 -> only post-midnight 15 min (900s) belongs to Dec 30
+        tracker.endAutoLowPowerSession(at: afterMidnight)
+        let dec30Snap = tracker.snapshot(at: afterMidnight)
+        XCTAssertEqual(dec30Snap.dayKey, "2026-12-30")
+        XCTAssertEqual(dec30Snap.autoLowPowerSeconds, 900, accuracy: 0.1)
+    }
+}

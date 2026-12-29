@@ -1,0 +1,23 @@
+# Swift Package Manager & Xcode build artifacts
+.build/
+.swiftpm/
+dist/
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+Package.resolved
+
+# macOS system files
+.DS_Store
+._*
+
+# Logs & temporary files
+*.log
+*.tmp
+logs/
+scratch/
+
+# Local credentials, sudoers rules, or machine-specific files
+*sudoers*
+.env
+.env.*
