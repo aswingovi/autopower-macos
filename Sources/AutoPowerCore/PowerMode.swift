@@ -55,6 +55,55 @@ public enum PowerModeOrigin: String, Equatable, Sendable {
     case external
 }
 
+public enum AppRuleMode: String, Codable, CaseIterable, Equatable, Sendable {
+    case normal
+    case lowPower
+    case auto
+
+    public var displayName: String {
+        switch self {
+        case .normal: return "Requires Normal"
+        case .lowPower: return "Strict Low Power"
+        case .auto: return "Auto"
+        }
+    }
+
+    public var shortName: String {
+        switch self {
+        case .normal: return "Normal"
+        case .lowPower: return "Low"
+        case .auto: return "Auto"
+        }
+    }
+}
+
+public struct AppRule: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { bundleIdentifier }
+    public let bundleIdentifier: String
+    public var displayName: String
+    public var mode: AppRuleMode
+
+    public init(bundleIdentifier: String, displayName: String, mode: AppRuleMode) {
+        self.bundleIdentifier = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.displayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.mode = mode
+    }
+}
+
+public enum FullScreenAction: String, CaseIterable, Equatable, Sendable {
+    case ignore
+    case normal
+    case lowPower
+
+    public var displayName: String {
+        switch self {
+        case .ignore: return "Ignore"
+        case .normal: return "Normal"
+        case .lowPower: return "Low Power"
+        }
+    }
+}
+
 public struct PowerTransitionEvent: Equatable, Sendable {
     public let targetMode: PowerMode
     public let title: String
@@ -89,6 +138,16 @@ public protocol AutoPowerSettingsStore: AnyObject {
     var cpuSustainedDurationSeconds: TimeInterval { get set }
     var cpuSpikeCooldownSeconds: TimeInterval { get set }
 
+    // Rule engine & overrides
+    var appRules: [AppRule] { get set }
+    var fullScreenAction: FullScreenAction { get set }
+    var isLowBatteryFloorEnabled: Bool { get set }
+    var lowBatteryFloorPercent: Int { get set }
+
+    // Floating mode-change HUD alert
+    var isHUDAlertEnabled: Bool { get set }
+    var hudAlertDurationSeconds: TimeInterval { get set }
+
     // Notifications
     var isNotificationsEnabled: Bool { get set }
 
@@ -117,6 +176,14 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
     public static let minCPUSpikeCooldownSeconds: TimeInterval = 5.0
     public static let maxCPUSpikeCooldownSeconds: TimeInterval = 180.0
 
+    public static let defaultLowBatteryFloorPercent: Int = 20
+    public static let minLowBatteryFloorPercent: Int = 5
+    public static let maxLowBatteryFloorPercent: Int = 50
+
+    public static let defaultHUDAlertDurationSeconds: TimeInterval = 10.0
+    public static let minHUDAlertDurationSeconds: TimeInterval = 10.0
+    public static let maxHUDAlertDurationSeconds: TimeInterval = 600.0 // 10 minutes
+
     public static let defaultAssumedDeltaWatts: Double = 2.5
     public static let minAssumedDeltaWatts: Double = 0.5
     public static let maxAssumedDeltaWatts: Double = 10.0
@@ -140,6 +207,13 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
         static let cpuSustainedDurationSeconds = "AutoPower.cpuSustainedDurationSeconds"
         static let cpuSpikeCooldownSeconds = "AutoPower.cpuSpikeCooldownSeconds"
 
+        static let appRules = "AutoPower.appRules"
+        static let fullScreenAction = "AutoPower.fullScreenAction"
+        static let isLowBatteryFloorEnabled = "AutoPower.isLowBatteryFloorEnabled"
+        static let lowBatteryFloorPercent = "AutoPower.lowBatteryFloorPercent"
+        static let isHUDAlertEnabled = "AutoPower.isHUDAlertEnabled"
+        static let hudAlertDurationSeconds = "AutoPower.hudAlertDurationSeconds"
+
         static let isNotificationsEnabled = "AutoPower.isNotificationsEnabled"
 
         static let assumedDeltaWatts = "AutoPower.assumedDeltaWatts"
@@ -161,6 +235,11 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
             Keys.cpuWakeThresholdPercent: Self.defaultWakeThreshold(for: Self.defaultCPUThresholdPercent),
             Keys.cpuSustainedDurationSeconds: Self.defaultCPUSustainedSeconds,
             Keys.cpuSpikeCooldownSeconds: Self.defaultCPUSpikeCooldownSeconds,
+            Keys.fullScreenAction: FullScreenAction.ignore.rawValue,
+            Keys.isLowBatteryFloorEnabled: false,
+            Keys.lowBatteryFloorPercent: Self.defaultLowBatteryFloorPercent,
+            Keys.isHUDAlertEnabled: true,
+            Keys.hudAlertDurationSeconds: Self.defaultHUDAlertDurationSeconds,
             Keys.isNotificationsEnabled: true,
             Keys.assumedDeltaWatts: Self.defaultAssumedDeltaWatts,
             Keys.gridEmissionFactorGramsPerKWh: Self.defaultGridEmissionFactor,
@@ -232,6 +311,68 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
         set {
             let clamped = min(max(newValue, Self.minCPUSpikeCooldownSeconds), Self.maxCPUSpikeCooldownSeconds)
             defaults.set(clamped, forKey: Keys.cpuSpikeCooldownSeconds)
+        }
+    }
+
+    public var appRules: [AppRule] {
+        get {
+            guard let data = defaults.data(forKey: Keys.appRules),
+                  let decoded = try? JSONDecoder().decode([AppRule].self, from: data) else {
+                return []
+            }
+            return decoded
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Keys.appRules)
+            }
+        }
+    }
+
+    public var fullScreenAction: FullScreenAction {
+        get {
+            guard let raw = defaults.string(forKey: Keys.fullScreenAction),
+                  let action = FullScreenAction(rawValue: raw) else {
+                return .ignore
+            }
+            return action
+        }
+        set {
+            defaults.set(newValue.rawValue, forKey: Keys.fullScreenAction)
+        }
+    }
+
+    public var isLowBatteryFloorEnabled: Bool {
+        get { defaults.bool(forKey: Keys.isLowBatteryFloorEnabled) }
+        set { defaults.set(newValue, forKey: Keys.isLowBatteryFloorEnabled) }
+    }
+
+    public var lowBatteryFloorPercent: Int {
+        get {
+            let stored = defaults.integer(forKey: Keys.lowBatteryFloorPercent)
+            if stored <= 0 { return Self.defaultLowBatteryFloorPercent }
+            return min(max(stored, Self.minLowBatteryFloorPercent), Self.maxLowBatteryFloorPercent)
+        }
+        set {
+            let clamped = min(max(newValue, Self.minLowBatteryFloorPercent), Self.maxLowBatteryFloorPercent)
+            defaults.set(clamped, forKey: Keys.lowBatteryFloorPercent)
+        }
+    }
+
+    public var isHUDAlertEnabled: Bool {
+        get { defaults.bool(forKey: Keys.isHUDAlertEnabled) }
+        set { defaults.set(newValue, forKey: Keys.isHUDAlertEnabled) }
+    }
+
+    public var hudAlertDurationSeconds: TimeInterval {
+        get {
+            let stored = defaults.double(forKey: Keys.hudAlertDurationSeconds)
+            if stored <= 0 { return Self.defaultHUDAlertDurationSeconds }
+            return min(max(stored, Self.minHUDAlertDurationSeconds), Self.maxHUDAlertDurationSeconds)
+        }
+        set {
+            let clamped = min(max(newValue, Self.minHUDAlertDurationSeconds), Self.maxHUDAlertDurationSeconds)
+            defaults.set(clamped, forKey: Keys.hudAlertDurationSeconds)
         }
     }
 

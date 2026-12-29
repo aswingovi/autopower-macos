@@ -43,7 +43,9 @@ private final class MockPowerManager: PowerManaging {
 
 private final class MockPowerSourceMonitor: PowerSourceMonitoring {
     var currentPowerSource: PowerSource = .battery
+    var currentBatteryPercent: Int? = 80
     var onPowerSourceChanged: ((PowerSource) -> Void)?
+    var onBatteryPercentChanged: ((Int?) -> Void)?
     var onSystemPowerStateChanged: ((Bool) -> Void)?
     var onSystemWillSleep: (() -> Void)?
     var onSystemDidWake: (() -> Void)?
@@ -56,12 +58,60 @@ private final class MockPowerSourceMonitor: PowerSourceMonitoring {
         onPowerSourceChanged?(source)
     }
 
+    func simulateBatteryPercent(_ percent: Int?) {
+        currentBatteryPercent = percent
+        onBatteryPercentChanged?(percent)
+    }
+
     func simulateSleep() {
         onSystemWillSleep?()
     }
 
     func simulateWake() {
         onSystemDidWake?()
+    }
+}
+
+private final class MockAppContextMonitor: AppContextMonitoring {
+    var currentContext: AppContextSnapshot = AppContextSnapshot()
+    var hasAccessibilityPermission: Bool = true
+    var onContextChanged: ((AppContextSnapshot) -> Void)?
+    var runningAppsList: [RunningAppInfo] = []
+
+    func start() {}
+    func stop() {}
+    func refresh() {}
+    func listRunningApps() -> [RunningAppInfo] { runningAppsList }
+
+    func simulateContext(_ context: AppContextSnapshot) {
+        currentContext = context
+        onContextChanged?(context)
+    }
+}
+
+private final class FakeModeAlertTimerScheduler: ModeAlertTimerScheduling {
+    private(set) var scheduledDelay: TimeInterval?
+    private var handler: (() -> Void)?
+    private(set) var scheduleCount: Int = 0
+
+    var isScheduled: Bool { handler != nil }
+
+    func schedule(after delay: TimeInterval, handler: @escaping () -> Void) {
+        scheduleCount += 1
+        scheduledDelay = delay
+        self.handler = handler
+    }
+
+    func cancel() {
+        scheduledDelay = nil
+        handler = nil
+    }
+
+    func fire() {
+        guard let currentHandler = handler else { return }
+        scheduledDelay = nil
+        handler = nil
+        currentHandler()
     }
 }
 
@@ -92,6 +142,12 @@ private final class InMemorySettingsStore: AutoPowerSettingsStore {
     var cpuWakeThresholdPercent: Double = 75.0
     var cpuSustainedDurationSeconds: TimeInterval = 60.0
     var cpuSpikeCooldownSeconds: TimeInterval = 30.0
+    var appRules: [AppRule] = []
+    var fullScreenAction: FullScreenAction = .ignore
+    var isLowBatteryFloorEnabled: Bool = false
+    var lowBatteryFloorPercent: Int = 20
+    var isHUDAlertEnabled: Bool = true
+    var hudAlertDurationSeconds: TimeInterval = 10.0
     var isNotificationsEnabled: Bool = true
 
     var assumedDeltaWatts: Double = 2.5
@@ -114,6 +170,7 @@ final class AutoPowerCoreTests: XCTestCase {
     private func makeHarness(
         batteryMode: PowerMode = .normal,
         powerSource: PowerSource = .battery,
+        batteryPercent: Int? = 80,
         cpuThreshold: Double = 60.0,
         cpuWakeThreshold: Double? = nil,
         cpuSustained: TimeInterval = 60.0,
@@ -124,6 +181,8 @@ final class AutoPowerCoreTests: XCTestCase {
         power: MockPowerManager,
         source: MockPowerSourceMonitor,
         cpu: MockCPUMonitor,
+        appContext: MockAppContextMonitor,
+        snoozeTimer: FakeModeAlertTimerScheduler,
         settings: InMemorySettingsStore
     ) {
         let power = MockPowerManager()
@@ -132,7 +191,10 @@ final class AutoPowerCoreTests: XCTestCase {
 
         let source = MockPowerSourceMonitor()
         source.currentPowerSource = powerSource
+        source.currentBatteryPercent = batteryPercent
         let cpu = MockCPUMonitor()
+        let appContext = MockAppContextMonitor()
+        let snoozeTimer = FakeModeAlertTimerScheduler()
 
         let settings = InMemorySettingsStore()
         settings.cpuThresholdPercent = cpuThreshold
@@ -146,13 +208,15 @@ final class AutoPowerCoreTests: XCTestCase {
             powerManager: power,
             powerSourceMonitor: source,
             cpuMonitor: cpu,
+            appContextMonitor: appContext,
             settings: settings,
+            snoozeTimer: snoozeTimer,
             calendar: calendar ?? utcCalendar(),
             logger: logger,
             now: { [unowned self] in self.currentTime },
             executePowerCommandsSynchronously: true
         )
-        return (controller, power, source, cpu, settings)
+        return (controller, power, source, cpu, appContext, snoozeTimer, settings)
     }
 
     // MARK: - CPU-Only Enter / Hold / Wake Hysteresis & Cooldown
@@ -493,5 +557,137 @@ final class AutoPowerCoreTests: XCTestCase {
         let parsed = PmsetParser.parseCustomOutput(sample)
         XCTAssertEqual(parsed.battery, .lowPower)
         XCTAssertEqual(parsed.ac, .normal)
+    }
+
+    // MARK: - Rule Precedence, App Overrides, Full-Screen, Battery Floor, Snooze & Floating HUD Alert
+
+    func testRulePrecedenceAppOverridesRequiresNormalWinsAndManualBeatsAll() {
+        let h = makeHarness(batteryMode: .normal, powerSource: .battery, cpuSustained: 10.0)
+        h.controller.start()
+
+        h.controller.upsertAppRule(AppRule(bundleIdentifier: "com.apple.Safari", displayName: "Safari", mode: .lowPower))
+        h.controller.upsertAppRule(AppRule(bundleIdentifier: "com.apple.dt.Xcode", displayName: "Xcode", mode: .normal))
+        h.controller.setFullScreenAction(.normal)
+
+        // 1. Strict Low Power app (Safari) beats Full-Screen Normal rule
+        h.appContext.simulateContext(AppContextSnapshot(
+            frontmostBundleID: "com.apple.safari",
+            frontmostAppName: "Safari",
+            runningBundleIDs: ["com.apple.safari"],
+            isFrontmostFullScreenOrMaximized: true
+        ))
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+        XCTAssertTrue(h.controller.state.lastDecisionReason.contains("Safari"))
+
+        // 2. When BOTH Requires Normal (Xcode) and Strict Low Power (Safari) are active -> Requires Normal wins!
+        h.appContext.simulateContext(AppContextSnapshot(
+            frontmostBundleID: "com.apple.safari",
+            frontmostAppName: "Safari",
+            runningBundleIDs: ["com.apple.safari", "com.apple.dt.xcode"],
+            isFrontmostFullScreenOrMaximized: false
+        ))
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
+        XCTAssertTrue(h.controller.state.lastDecisionReason.contains("Requires Normal wins"))
+
+        // 3. Manual Low Power override beats Requires Normal app rule
+        h.controller.setManualPowerMode(.lowPower)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal, .lowPower])
+        h.cpu.emit(usagePercent: 90.0)
+        currentTime = currentTime.addingTimeInterval(10)
+        h.cpu.emit(usagePercent: 90.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal, .lowPower])
+        XCTAssertEqual(h.controller.state.lastDecisionReason, "Manual Low Power override")
+    }
+
+    func testFullScreenRuleAndLowBatteryFloor() {
+        let h = makeHarness(batteryMode: .normal, powerSource: .battery, batteryPercent: 50, cpuSustained: 10.0)
+        h.controller.start()
+
+        // Full-screen Low Power switches to Low Power
+        h.controller.setFullScreenAction(.lowPower)
+        h.appContext.simulateContext(AppContextSnapshot(
+            frontmostBundleID: "com.apple.quicktimeplayerx",
+            frontmostAppName: "QuickTime Player",
+            runningBundleIDs: ["com.apple.quicktimeplayerx"],
+            isFrontmostFullScreenOrMaximized: true
+        ))
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+        XCTAssertTrue(h.controller.state.lastDecisionReason.contains("Full-screen"))
+
+        // Switching full-screen action to Normal switches to Normal
+        h.controller.setFullScreenAction(.normal)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
+
+        // Exit full-screen & trigger Low-Battery Floor (18% <= 20%)
+        h.appContext.simulateContext(AppContextSnapshot(
+            frontmostBundleID: "com.apple.finder",
+            frontmostAppName: "Finder",
+            runningBundleIDs: ["com.apple.finder"],
+            isFrontmostFullScreenOrMaximized: false
+        ))
+        h.controller.setLowBatteryFloorPercent(20)
+        h.controller.setLowBatteryFloorEnabled(true)
+        h.source.simulateBatteryPercent(18)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal, .lowPower])
+        XCTAssertTrue(h.controller.state.lastDecisionReason.contains("Low-battery floor"))
+    }
+
+    func testSnoozePausesAutomationAndResumesOnExpiry() {
+        let h = makeHarness(batteryMode: .normal, powerSource: .battery, cpuSustained: 10.0)
+        h.controller.start()
+
+        h.controller.snooze(for: 900) // 15m
+        XCTAssertTrue(h.controller.isSnoozedNow)
+        XCTAssertTrue(h.snoozeTimer.isScheduled)
+
+        // Low CPU during snooze does NOT switch to Low Power Mode
+        h.cpu.emit(usagePercent: 10.0)
+        currentTime = currentTime.addingTimeInterval(60)
+        h.cpu.emit(usagePercent: 10.0)
+        XCTAssertEqual(h.power.setModeCalls, [])
+
+        // Advance past snooze & fire snooze expiry -> resumes evaluation
+        currentTime = currentTime.addingTimeInterval(850)
+        h.snoozeTimer.fire()
+        XCTAssertFalse(h.controller.isSnoozedNow)
+
+        h.cpu.emit(usagePercent: 10.0)
+        currentTime = currentTime.addingTimeInterval(10)
+        h.cpu.emit(usagePercent: 10.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+    }
+
+    func testFloatingModeAlertAutoDismiss10sAnd10mAndInPlaceReplacement() {
+        let timer = FakeModeAlertTimerScheduler()
+        let coordinator = ModeAlertCoordinator(timerScheduler: timer)
+        var shown: [ModeAlertContent] = []
+        var dismissCount = 0
+
+        coordinator.onShowOrUpdate = { shown.append($0) }
+        coordinator.onDismiss = { dismissCount += 1 }
+
+        // Default 10s alert
+        coordinator.present(mode: .lowPower, reason: "CPU usage below 60% for 1m", enabled: true, durationSeconds: 10)
+        XCTAssertEqual(shown.count, 1)
+        XCTAssertEqual(shown[0].headline, "Low Power Mode Enabled")
+        XCTAssertEqual(timer.scheduledDelay, 10.0)
+
+        // Second transition replaces in place (no dismiss/stack) and resets timer to 10m (600s)
+        coordinator.present(mode: .normal, reason: "App rule: Xcode", enabled: true, durationSeconds: 600)
+        XCTAssertEqual(shown.count, 2)
+        XCTAssertEqual(shown[1].headline, "Low Power Mode Disabled — Normal Mode")
+        XCTAssertEqual(coordinator.activeAlert?.reason, "App rule: Xcode")
+        XCTAssertEqual(timer.scheduledDelay, 600.0)
+        XCTAssertEqual(dismissCount, 0)
+
+        // Firing timer auto-dismisses cleanly
+        timer.fire()
+        XCTAssertNil(coordinator.activeAlert)
+        XCTAssertEqual(dismissCount, 1)
+
+        // Disabled alert does not present
+        coordinator.present(mode: .lowPower, reason: "Disabled test", enabled: false, durationSeconds: 10)
+        XCTAssertNil(coordinator.activeAlert)
+        XCTAssertEqual(shown.count, 2)
     }
 }

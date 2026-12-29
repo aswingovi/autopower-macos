@@ -11,6 +11,14 @@ A lightweight, native Swift menu-bar app for Apple Silicon Macs that automatical
   - Enters **Low Power Mode** when rolling 5s CPU usage stays at or below your configurable threshold (`5%`–`89%`, strictly `< 90%`, default **`60%`** heuristic, quick presets `15/25/40/60/75/85%` + custom input) for your chosen **Sustain** duration (`10s`–`5m`).
   - Stays in Low Power Mode until rolling 5s CPU usage stays at or above your configurable **Wake-above threshold** (default `low + 15%`, capped at `95%`) for at least **5 seconds**, followed by a configurable **Cooldown** (`5s`–`60s`) to prevent flapping.
   - No `CGEventTap`, no Input Monitoring permission, and no sub-second input-driven cancellations.
+- **Deterministic Rule Engine & Overrides**:
+  - **Per-App Power Overrides**: Configure running apps or custom bundle IDs as `Requires Normal`, `Strict Low Power`, or `Auto` (persisted in `UserDefaults`).
+  - **Full-Screen / Maximized Window Rule**: Automatically select `Normal`, `Low Power`, or `Ignore` when the frontmost window is full-screen or maximized (gracefully ignored if Accessibility permission is not granted).
+  - **Low-Battery Floor & Snooze**: Optional Low-Battery Floor (`10%–30%`) to enforce Low Power Mode when battery is low, plus quick **Snooze** presets (`15m`, `30m`, `1h`) and a **Last Decision** reason readout.
+  - **Strict Precedence**: `Manual Override > App Rules (Requires Normal wins if both types are active) > Full-Screen Rule > Low-Battery Floor > Rolling 5s CPU Trigger`.
+- **Auto-Dismissing Floating Mode-Change Alert (`NSPanel`)**:
+  - Non-blocking floating HUD (never steals focus, includes `×` close button) displaying **"Low Power Mode Enabled"** or **"Low Power Mode Disabled — Normal Mode"** with the trigger reason.
+  - Default **10s** auto-dismiss with configurable presets (`10s`, `30s`, `1m`, `5m`, `10m`) or disable toggle; replaces in place without stacking and runs independently of `UNUserNotificationCenter`.
 - **Serialized & Coalesced `pmset` Execution**:
   - Runs `sudo -n /usr/bin/pmset -b lowpowermode <0|1>` on a single serial `DispatchQueue`, coalescing rapid state flips and enforcing a 4-second minimum spacing guard.
 - **Daily & Lifetime Battery & CO₂ Savings Estimator**:

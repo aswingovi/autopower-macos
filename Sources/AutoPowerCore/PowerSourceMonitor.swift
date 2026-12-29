@@ -4,7 +4,9 @@ import IOKit.ps
 
 public protocol PowerSourceMonitoring: AnyObject {
     var currentPowerSource: PowerSource { get }
+    var currentBatteryPercent: Int? { get }
     var onPowerSourceChanged: ((PowerSource) -> Void)? { get set }
+    var onBatteryPercentChanged: ((Int?) -> Void)? { get set }
     var onSystemPowerStateChanged: ((Bool) -> Void)? { get set }
     var onSystemWillSleep: (() -> Void)? { get set }
     var onSystemDidWake: (() -> Void)? { get set }
@@ -14,11 +16,13 @@ public protocol PowerSourceMonitoring: AnyObject {
 
 public final class SystemPowerSourceMonitor: PowerSourceMonitoring {
     public var onPowerSourceChanged: ((PowerSource) -> Void)?
+    public var onBatteryPercentChanged: ((Int?) -> Void)?
     public var onSystemPowerStateChanged: ((Bool) -> Void)?
     public var onSystemWillSleep: (() -> Void)?
     public var onSystemDidWake: (() -> Void)?
 
     public private(set) var currentPowerSource: PowerSource = .unknown
+    public private(set) var currentBatteryPercent: Int?
 
     private var runLoopSource: CFRunLoopSource?
     private var powerStateObserver: NSObjectProtocol?
@@ -29,6 +33,7 @@ public final class SystemPowerSourceMonitor: PowerSourceMonitoring {
     public init(logger: DiagnosticsLogger = .shared) {
         self.logger = logger
         self.currentPowerSource = Self.readCurrentPowerSource()
+        self.currentBatteryPercent = Self.readCurrentBatteryPercent()
     }
 
     deinit {
@@ -39,6 +44,7 @@ public final class SystemPowerSourceMonitor: PowerSourceMonitoring {
         stop()
 
         currentPowerSource = Self.readCurrentPowerSource()
+        currentBatteryPercent = Self.readCurrentBatteryPercent()
 
         // Event-driven IOKit power source notifications (AC <-> Battery transitions)
         let context = Unmanaged.passUnretained(self).toOpaque()
@@ -106,13 +112,37 @@ public final class SystemPowerSourceMonitor: PowerSourceMonitoring {
     }
 
     private func handlePowerSourceCallback() {
-        let updated = Self.readCurrentPowerSource()
-        if updated != currentPowerSource {
-            currentPowerSource = updated
+        let updatedSource = Self.readCurrentPowerSource()
+        if updatedSource != currentPowerSource {
+            currentPowerSource = updatedSource
             DispatchQueue.main.async { [weak self] in
-                self?.onPowerSourceChanged?(updated)
+                self?.onPowerSourceChanged?(updatedSource)
             }
         }
+        let updatedPercent = Self.readCurrentBatteryPercent()
+        if updatedPercent != currentBatteryPercent {
+            currentBatteryPercent = updatedPercent
+            DispatchQueue.main.async { [weak self] in
+                self?.onBatteryPercentChanged?(updatedPercent)
+            }
+        }
+    }
+
+    public static func readCurrentBatteryPercent() -> Int? {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else {
+            return nil
+        }
+        for ps in list {
+            guard let desc = IOPSGetPowerSourceDescription(info, ps)?.takeUnretainedValue() as? [String: Any],
+                  let current = desc[kIOPSCurrentCapacityKey as String] as? Int,
+                  let maxCap = desc[kIOPSMaxCapacityKey as String] as? Int,
+                  maxCap > 0 else {
+                continue
+            }
+            return min(100, max(0, Int((Double(current) / Double(maxCap) * 100.0).rounded())))
+        }
+        return nil
     }
 
     public static func readCurrentPowerSource() -> PowerSource {

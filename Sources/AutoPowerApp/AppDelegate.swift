@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var viewModel: AutoPowerViewModel!
     private let loginItemManager = LoginItemManager()
     private let notificationManager = NotificationManager()
+    private let floatingAlertController = FloatingModeAlertController()
     private let logger = DiagnosticsLogger.shared
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -32,11 +33,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let powerManager = SystemPowerManager(logger: logger)
         let powerSourceMonitor = SystemPowerSourceMonitor(logger: logger)
         let cpuMonitor = HostCPUUsageMonitor(logger: logger)
+        let appContextMonitor = SystemAppContextMonitor(logger: logger)
 
         controller = AutoPowerController(
             powerManager: powerManager,
             powerSourceMonitor: powerSourceMonitor,
             cpuMonitor: cpuMonitor,
+            appContextMonitor: appContextMonitor,
             settings: settings,
             logger: logger
         )
@@ -62,6 +65,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
 
+        controller.onModeAlertRequested = { [weak self] mode, reason in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let st = self.controller.state
+                self.floatingAlertController.present(
+                    mode: mode,
+                    reason: reason,
+                    enabled: st.isHUDAlertEnabled,
+                    durationSeconds: st.hudAlertDurationSeconds
+                )
+            }
+        }
+
         if settings.isNotificationsEnabled {
             notificationManager.requestAuthorizationIfNeeded()
         }
@@ -72,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        floatingAlertController.dismiss()
         viewModel?.stopLiveUpdates()
         controller?.shutdown()
     }
@@ -158,11 +175,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         viewModel.onRequestCustomCPUThreshold = { [weak self] in
             self?.handleCustomCPUThreshold()
         }
+        viewModel.onRequestCustomAppRule = { [weak self] in
+            self?.handleCustomAppRule()
+        }
         viewModel.onRequestAuthorizePower = { [weak self] in
             self?.handleAuthorizePowerControl()
         }
         viewModel.onRequestRevokePower = { [weak self] in
             self?.handleRevokePowerControl()
+        }
+        viewModel.onRequestOpenAccessibilitySettings = { [weak self] in
+            self?.openAccessibilitySettings()
         }
         viewModel.onRequestOpenDiagnosticLog = { [weak self] in
             self?.handleOpenDiagnosticLog()
@@ -173,6 +196,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         viewModel.onNotificationsToggled = { [weak self] enabled in
             if enabled {
                 self?.notificationManager.requestAuthorizationIfNeeded()
+            }
+        }
+        viewModel.onHUDAlertToggled = { [weak self] enabled in
+            if !enabled {
+                self?.floatingAlertController.dismiss()
             }
         }
         viewModel.onAlert = { [weak self] title, message in
@@ -206,6 +234,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return
         }
         controller.setCPUThreshold(percent: value.rounded(), syncDefaultWakeThreshold: true)
+    }
+
+    private func handleCustomAppRule() {
+        popover.performClose(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Add Custom App Override"
+        alert.informativeText = "Enter an app bundle identifier (e.g. com.apple.dt.Xcode) and display name."
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "Requires Normal")
+        alert.addButton(withTitle: "Strict Low Power")
+        alert.addButton(withTitle: "Cancel")
+
+        let stack = NSStackView(frame: NSRect(x: 0, y: 0, width: 260, height: 54))
+        stack.orientation = .vertical
+        stack.spacing = 6
+
+        let bundleField = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 22))
+        bundleField.placeholderString = "Bundle ID (e.g. com.apple.dt.Xcode)"
+        let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 22))
+        nameField.placeholderString = "Display Name (optional)"
+        stack.addArrangedSubview(bundleField)
+        stack.addArrangedSubview(nameField)
+        alert.accessoryView = stack
+
+        let response = alert.runModal()
+        guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else { return }
+
+        let bundleID = bundleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bundleID.isEmpty else { return }
+        let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mode: AppRuleMode = (response == .alertFirstButtonReturn) ? .normal : .lowPower
+        controller.upsertAppRule(AppRule(
+            bundleIdentifier: bundleID,
+            displayName: name.isEmpty ? bundleID : name,
+            mode: mode
+        ))
+    }
+
+    private func openAccessibilitySettings() {
+        popover.performClose(nil)
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     private func handleAuthorizePowerControl() {
