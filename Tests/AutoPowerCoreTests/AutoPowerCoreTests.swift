@@ -451,7 +451,11 @@ final class AutoPowerCoreTests: XCTestCase {
         h.cpu.emit(usagePercent: 68.0)
         XCTAssertEqual(h.power.setModeCalls, [.lowPower])
 
-        // 76% >= 75% wake threshold -> wakes to Normal & starts 30s cooldown
+        // 76% >= 75% wake threshold -> must sustain for >= 5s before waking
+        currentTime = currentTime.addingTimeInterval(5)
+        h.cpu.emit(usagePercent: 76.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+
         currentTime = currentTime.addingTimeInterval(5)
         h.cpu.emit(usagePercent: 76.0)
         XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
@@ -515,7 +519,10 @@ final class AutoPowerCoreTests: XCTestCase {
         h.cpu.emit(usagePercent: 92.0)
         XCTAssertEqual(h.power.setModeCalls, [.lowPower])
 
-        // 95% wakes to Normal
+        // 95% sustained for 5s wakes to Normal
+        currentTime = currentTime.addingTimeInterval(5)
+        h.cpu.emit(usagePercent: 95.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
         currentTime = currentTime.addingTimeInterval(5)
         h.cpu.emit(usagePercent: 95.0)
         XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
@@ -677,6 +684,8 @@ final class AutoPowerCoreTests: XCTestCase {
 
         currentTime = currentTime.addingTimeInterval(10)
         h.cpu.emit(usagePercent: 45.0)
+        currentTime = currentTime.addingTimeInterval(5)
+        h.cpu.emit(usagePercent: 45.0)
         XCTAssertEqual(events.count, 4)
         XCTAssertEqual(events[3].targetMode, .normal)
         XCTAssertTrue(events[3].body.contains("CPU usage rose to 45%"))
@@ -723,11 +732,130 @@ final class AutoPowerCoreTests: XCTestCase {
         XCTAssertEqual(h.power.setModeCalls, [.lowPower])
         XCTAssertEqual(h.controller.state.autoLowPowerReason, .lowCPU)
 
-        // Keypress while in AutoPower LPM wakes to Normal and starts 5s cooldown
-        currentTime = currentTime.addingTimeInterval(2)
+        // Keypress after 5s minimum dwell wakes to Normal and starts 5s cooldown
+        currentTime = currentTime.addingTimeInterval(5)
         h.input.emit(.keyboard)
         XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
         XCTAssertTrue(h.controller.isInCPUCooldown)
+    }
+
+    func testSubSecondInputAfterLowCPUEntryDoesNotFlap() {
+        let h = makeHarness(
+            batteryMode: .normal,
+            powerSource: .battery,
+            threshold: 60,
+            includeMouse: true,
+            lowCPUEnabled: true,
+            triggerPolicy: .either,
+            cpuThreshold: 60.0,
+            cpuWakeThreshold: 75.0,
+            cpuSustained: 10.0,
+            cpuCooldown: 5.0
+        )
+        h.controller.start()
+
+        // Enter Low Power Mode via lowCPU after 10s
+        h.cpu.emit(usagePercent: 17.0)
+        currentTime = currentTime.addingTimeInterval(10)
+        h.cpu.emit(usagePercent: 17.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+
+        // Mouse and keyboard input 50ms, 100ms, and 2s later MUST NOT flap back to Normal!
+        currentTime = currentTime.addingTimeInterval(0.05)
+        h.input.emit(.mouse)
+        currentTime = currentTime.addingTimeInterval(0.05)
+        h.input.emit(.keyboard)
+        currentTime = currentTime.addingTimeInterval(2.0)
+        h.input.emit(.mouse)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+        XCTAssertEqual(h.controller.state.batteryPowerMode, .lowPower)
+
+        // Once 5s minimum dwell has passed, activity cleanly wakes to Normal
+        currentTime = currentTime.addingTimeInterval(3.0) // total 5.1s
+        h.input.emit(.keyboard)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
+    }
+
+    func testSustainedHighCPUFor5SecondsWakesWhileTransientSpikeDoesNot() {
+        let h = makeHarness(
+            batteryMode: .normal,
+            powerSource: .battery,
+            lowCPUEnabled: true,
+            triggerPolicy: .lowCPUOnly,
+            cpuThreshold: 60.0,
+            cpuWakeThreshold: 75.0,
+            cpuSustained: 10.0,
+            cpuCooldown: 5.0
+        )
+        h.controller.start()
+
+        // Enter Low Power Mode
+        h.cpu.emit(usagePercent: 20.0)
+        currentTime = currentTime.addingTimeInterval(10)
+        h.cpu.emit(usagePercent: 20.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+
+        // Transient spike (80% then drops back to 50% after 3s) -> does NOT wake
+        currentTime = currentTime.addingTimeInterval(5)
+        h.cpu.emit(usagePercent: 80.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+        currentTime = currentTime.addingTimeInterval(3)
+        h.cpu.emit(usagePercent: 50.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+
+        // Sustained >75% for 5s -> cleanly wakes to Normal
+        currentTime = currentTime.addingTimeInterval(5)
+        h.cpu.emit(usagePercent: 82.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+        currentTime = currentTime.addingTimeInterval(5)
+        h.cpu.emit(usagePercent: 81.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
+    }
+
+    func testPmsetCommandCoalescerSerializesCoalescesAndRateLimits() {
+        let lock = NSLock()
+        var executed: [PowerMode] = []
+        var activeCount = 0
+        var maxConcurrent = 0
+        let firstStarted = expectation(description: "first pmset started")
+        let allowFirstFinish = DispatchSemaphore(value: 0)
+        let finalDone = expectation(description: "final coalesced pmset done")
+
+        let coalescer = PmsetCommandCoalescer(minSpacingSeconds: 0.15) { mode in
+            lock.lock()
+            activeCount += 1
+            maxConcurrent = max(maxConcurrent, activeCount)
+            let isFirst = executed.isEmpty
+            lock.unlock()
+
+            if isFirst {
+                firstStarted.fulfill()
+                allowFirstFinish.wait()
+            }
+
+            lock.lock()
+            executed.append(mode)
+            activeCount -= 1
+            lock.unlock()
+        }
+
+        // First call starts immediately
+        coalescer.enqueue(.lowPower)
+        wait(for: [firstStarted], timeout: 1.0)
+
+        // Rapid flips arrive while first is in flight: .normal -> .lowPower -> .normal
+        // Stale intermediate targets must coalesce so ONLY final .normal executes after spacing.
+        coalescer.enqueue(.normal)
+        coalescer.enqueue(.lowPower)
+        coalescer.enqueue(.normal) { _ in
+            finalDone.fulfill()
+        }
+        allowFirstFinish.signal()
+
+        wait(for: [finalDone], timeout: 2.0)
+
+        XCTAssertEqual(maxConcurrent, 1, "pmset calls must never overlap")
+        XCTAssertEqual(executed, [.lowPower, .normal], "intermediate stale queued flips must be coalesced")
     }
 
     func testManualLowPowerModeIsNotOverriddenByMouseOrKeyboardActivity() {

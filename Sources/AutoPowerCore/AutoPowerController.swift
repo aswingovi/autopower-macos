@@ -116,6 +116,12 @@ public struct AutoPowerState: Equatable, Sendable {
 public final class AutoPowerController {
     /// Percentage points above `cpuThresholdPercent` required to count as a CPU spike (prevents boundary flapping).
     public static let cpuHysteresisMarginPercent: Double = 5.0
+    /// Minimum dwell time after a `lowCPU`-triggered Low Power entry before input activity can flip back to Normal.
+    public static let minLowCPUDwellSeconds: TimeInterval = 5.0
+    /// In `Either` policy, defer `lowCPU` entry while input was active within this recent window to avoid mid-action races.
+    public static let activeInputDeferWindowSeconds: TimeInterval = 3.0
+    /// Duration CPU must stay at or above `cpuWakeThresholdPercent` before waking from Low Power Mode.
+    public static let cpuWakeSustainedDurationSeconds: TimeInterval = 5.0
 
     public var onStateChanged: ((AutoPowerState) -> Void)?
     public var onAutomaticPowerTransition: ((PowerTransitionEvent) -> Void)?
@@ -146,8 +152,10 @@ public final class AutoPowerController {
     // Low-CPU tracking
     private var latestCPUUsagePercent: Double?
     private var lowCPUSustainedStartDate: Date?
+    private var highCPUSustainedStartDate: Date?
     private var cpuCooldownUntil: Date?
     private var autoLowPowerReason: AutoLowPowerReason?
+    private var lastAutoLowPowerEntryDate: Date?
 
     public init(
         powerManager: PowerManaging,
@@ -539,8 +547,17 @@ public final class AutoPowerController {
         }
 
         if batteryPowerMode == .lowPower || pendingTargetMode == .lowPower {
-            // Waking from Low Power Mode resets the sustained low-CPU window and applies a brief cooldown.
+            // Prevent zero-dwell sub-second flapping immediately after a Low-CPU entry.
+            if autoLowPowerReason == .lowCPU,
+               let enteredAt = lastAutoLowPowerEntryDate,
+               currentTime.timeIntervalSince(enteredAt) < Self.minLowCPUDwellSeconds {
+                return
+            }
+
+            // Waking from Low Power Mode resets entry/wake timers and applies cooldown.
             lowCPUSustainedStartDate = nil
+            highCPUSustainedStartDate = nil
+            lastAutoLowPowerEntryDate = nil
             if effectiveTriggerPolicy != .idleOnly {
                 cpuCooldownUntil = currentTime.addingTimeInterval(settings.cpuSpikeCooldownSeconds)
             }
@@ -582,29 +599,41 @@ public final class AutoPowerController {
         )
 
         if clamped >= spikeExitThreshold {
-            // CPU spike detected: clear sustained low-CPU window and enter cooldown to prevent flapping.
+            // CPU above wake threshold: clear sustained low-CPU window.
             lowCPUSustainedStartDate = nil
-            cpuCooldownUntil = currentTime.addingTimeInterval(settings.cpuSpikeCooldownSeconds)
 
             if batteryPowerMode == .lowPower && settings.didAutoPowerEnableLowPowerMode {
                 let shouldWakeOnSpike = (policy == .lowCPUOnly) || (policy == .both) || (policy == .either)
                 if shouldWakeOnSpike {
-                    logger.info("CPU spike (\(String(format: "%.1f", clamped))% >= \(String(format: "%.1f", spikeExitThreshold))%); restoring Normal Power Mode with \(Int(settings.cpuSpikeCooldownSeconds))s cooldown.")
-                    lastActivityDate = currentTime
-                    let event = PowerTransitionEvent(
-                        targetMode: .normal,
-                        title: "Normal Power Mode Restored",
-                        body: "Normal Power Mode restored — CPU usage rose to \(Int(clamped.rounded()))%"
-                    )
-                    applyBatteryPowerMode(.normal, origin: .autoPower, reason: nil, notificationEvent: event, synchronous: executePowerCommandsSynchronously)
-                    if usesIdleTrigger {
-                        armInactivityTimer(delay: settings.inactivityThresholdSeconds)
+                    if highCPUSustainedStartDate == nil {
+                        highCPUSustainedStartDate = currentTime
+                    } else if currentTime.timeIntervalSince(highCPUSustainedStartDate!) >= Self.cpuWakeSustainedDurationSeconds {
+                        highCPUSustainedStartDate = nil
+                        lastAutoLowPowerEntryDate = nil
+                        cpuCooldownUntil = currentTime.addingTimeInterval(settings.cpuSpikeCooldownSeconds)
+                        lastActivityDate = currentTime
+                        logger.info("CPU sustained above wake threshold (\(String(format: "%.1f", clamped))% >= \(String(format: "%.1f", spikeExitThreshold))% for \(Int(Self.cpuWakeSustainedDurationSeconds))s); restoring Normal Power Mode with \(Int(settings.cpuSpikeCooldownSeconds))s cooldown.")
+                        let event = PowerTransitionEvent(
+                            targetMode: .normal,
+                            title: "Normal Power Mode Restored",
+                            body: "Normal Power Mode restored — CPU usage rose to \(Int(clamped.rounded()))%"
+                        )
+                        applyBatteryPowerMode(.normal, origin: .autoPower, reason: nil, notificationEvent: event, synchronous: executePowerCommandsSynchronously)
+                        if usesIdleTrigger {
+                            armInactivityTimer(delay: settings.inactivityThresholdSeconds)
+                        }
                     }
                 }
+            } else {
+                highCPUSustainedStartDate = nil
+                cpuCooldownUntil = currentTime.addingTimeInterval(settings.cpuSpikeCooldownSeconds)
             }
             notifyStateChanged()
             return
         }
+
+        // Below wake threshold: reset sustained high-CPU wake window.
+        highCPUSustainedStartDate = nil
 
         if clamped <= threshold {
             if let until = cpuCooldownUntil, currentTime < until {
@@ -714,6 +743,7 @@ public final class AutoPowerController {
 
     private func resetCPUTrackingState() {
         lowCPUSustainedStartDate = nil
+        highCPUSustainedStartDate = nil
         cpuCooldownUntil = nil
         if !cpuMonitor.isMonitoring {
             latestCPUUsagePercent = nil
@@ -784,7 +814,12 @@ public final class AutoPowerController {
             } else if inputMonitor.isMonitoring && idleMet {
                 triggeredReason = .idle
             } else if cpuMet {
-                triggeredReason = .lowCPU
+                // Avoid triggering Low-CPU in the exact same moment as active mouse/keyboard input.
+                if currentInactivityDuration >= Self.activeInputDeferWindowSeconds {
+                    triggeredReason = .lowCPU
+                } else {
+                    triggeredReason = nil
+                }
             } else {
                 triggeredReason = nil
             }
@@ -879,11 +914,11 @@ public final class AutoPowerController {
 
         pendingTargetMode = target
 
-        let work: () -> Void = { [weak self] in
+        let handleCompletion: (Result<PowerMode, Error>) -> Void = { [weak self] result in
             guard let self else { return }
-            do {
-                try self.powerManager.setBatteryPowerMode(target)
-                let finish = {
+            let applyResult = {
+                switch result {
+                case .success:
                     let completionTime = self.now()
                     if self.pendingTargetMode == target {
                         self.pendingTargetMode = nil
@@ -899,14 +934,21 @@ public final class AutoPowerController {
                     case (.autoPower, .lowPower):
                         self.settings.didAutoPowerEnableLowPowerMode = true
                         self.autoLowPowerReason = reason ?? .idle
+                        self.lastAutoLowPowerEntryDate = completionTime
+                        self.highCPUSustainedStartDate = nil
+                        self.timerScheduler.cancel()
                         self.savingsTracker.beginAutoLowPowerSession(at: completionTime)
                     case (.autoPower, .normal):
                         self.settings.didAutoPowerEnableLowPowerMode = false
                         self.autoLowPowerReason = nil
+                        self.lastAutoLowPowerEntryDate = nil
+                        self.highCPUSustainedStartDate = nil
                         self.savingsTracker.endAutoLowPowerSession(at: completionTime)
                     case (.manual, _):
                         self.settings.didAutoPowerEnableLowPowerMode = false
                         self.autoLowPowerReason = nil
+                        self.lastAutoLowPowerEntryDate = nil
+                        self.highCPUSustainedStartDate = nil
                         self.savingsTracker.endAutoLowPowerSession(at: completionTime)
                     case (.external, _):
                         break
@@ -916,14 +958,7 @@ public final class AutoPowerController {
                     if let event = notificationEvent, self.settings.isNotificationsEnabled {
                         self.onAutomaticPowerTransition?(event)
                     }
-                }
-                if synchronous || Thread.isMainThread {
-                    finish()
-                } else {
-                    DispatchQueue.main.async(execute: finish)
-                }
-            } catch {
-                let fail = {
+                case .failure(let error):
                     if self.pendingTargetMode == target {
                         self.pendingTargetMode = nil
                     }
@@ -932,22 +967,34 @@ public final class AutoPowerController {
                     }
                     self.lastError = error.localizedDescription
                     self.notifyStateChanged()
-                    if let event = notificationEvent, self.settings.isNotificationsEnabled {
-                        self.onAutomaticPowerTransition?(event)
-                    }
                 }
-                if synchronous || Thread.isMainThread {
-                    fail()
-                } else {
-                    DispatchQueue.main.async(execute: fail)
-                }
+            }
+            if synchronous || Thread.isMainThread {
+                applyResult()
+            } else {
+                DispatchQueue.main.async(execute: applyResult)
             }
         }
 
         if synchronous {
-            work()
+            do {
+                try powerManager.setBatteryPowerMode(target)
+                handleCompletion(.success(target))
+            } catch {
+                handleCompletion(.failure(error))
+            }
+        } else if let systemPM = powerManager as? SystemPowerManager {
+            systemPM.setBatteryPowerModeCoalesced(target, completion: handleCompletion)
         } else {
-            powerCommandQueue.async(execute: work)
+            powerCommandQueue.async { [weak self] in
+                guard let self else { return }
+                do {
+                    try self.powerManager.setBatteryPowerMode(target)
+                    handleCompletion(.success(target))
+                } catch {
+                    handleCompletion(.failure(error))
+                }
+            }
         }
     }
 

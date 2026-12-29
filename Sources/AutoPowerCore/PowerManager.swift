@@ -32,6 +32,132 @@ public protocol PowerManaging: AnyObject {
     func revokeOneTimeAuthorization() throws
 }
 
+/// Serializes, coalesces, and rate-limits `pmset` calls on a single serial `DispatchQueue`.
+/// If a newer target mode arrives while a previous request is queued or waiting on the spacing guard,
+/// the stale target is dropped and only the latest desired mode is executed.
+public final class PmsetCommandCoalescer {
+    public static let defaultMinSpacingSeconds: TimeInterval = 4.0
+
+    private let serialQueue = DispatchQueue(label: "com.autopower.pmset-serial", qos: .userInitiated)
+    private let stateLock = NSLock()
+    private let minSpacingSeconds: TimeInterval
+    private let now: () -> Date
+    private let executor: (PowerMode) throws -> Void
+
+    private var pendingMode: PowerMode?
+    private var pendingCompletions: [(Result<PowerMode, Error>) -> Void] = []
+    private var isDrainScheduled: Bool = false
+    private var lastExecutionDate: Date?
+    private var lastExecutedMode: PowerMode?
+
+    public init(
+        minSpacingSeconds: TimeInterval = PmsetCommandCoalescer.defaultMinSpacingSeconds,
+        now: @escaping () -> Date = Date.init,
+        executor: @escaping (PowerMode) throws -> Void
+    ) {
+        self.minSpacingSeconds = max(0, minSpacingSeconds)
+        self.now = now
+        self.executor = executor
+    }
+
+    /// Enqueues a target power mode asynchronously. Rapid flips coalesce so only the latest desired mode executes.
+    public func enqueue(_ mode: PowerMode, completion: ((Result<PowerMode, Error>) -> Void)? = nil) {
+        stateLock.lock()
+        pendingMode = mode
+        if let completion {
+            pendingCompletions.append(completion)
+        }
+        let shouldSchedule = !isDrainScheduled
+        if shouldSchedule {
+            isDrainScheduled = true
+        }
+        let delay = computeRemainingDelayLocked()
+        stateLock.unlock()
+
+        guard shouldSchedule else { return }
+        if delay <= 0 {
+            serialQueue.async { [weak self] in
+                self?.drainNext()
+            }
+        } else {
+            serialQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.drainNext()
+            }
+        }
+    }
+
+    /// Synchronously executes on the serial queue (used for app shutdown / explicit synchronous calls).
+    /// Drops any stale queued target and executes `mode` immediately without waiting for the spacing guard.
+    public func executeSynchronously(_ mode: PowerMode) throws {
+        stateLock.lock()
+        pendingMode = nil
+        pendingCompletions.removeAll()
+        stateLock.unlock()
+
+        try serialQueue.sync {
+            try executor(mode)
+            stateLock.lock()
+            lastExecutionDate = now()
+            lastExecutedMode = mode
+            stateLock.unlock()
+        }
+    }
+
+    private func computeRemainingDelayLocked() -> TimeInterval {
+        guard let last = lastExecutionDate, minSpacingSeconds > 0 else { return 0 }
+        let elapsed = now().timeIntervalSince(last)
+        return max(0, minSpacingSeconds - elapsed)
+    }
+
+    private func drainNext() {
+        while true {
+            stateLock.lock()
+            let remaining = computeRemainingDelayLocked()
+            if remaining > 0 {
+                // Re-schedule after remaining spacing window; any newer enqueues will coalesce into `pendingMode`.
+                stateLock.unlock()
+                serialQueue.asyncAfter(deadline: .now() + remaining) { [weak self] in
+                    self?.drainNext()
+                }
+                return
+            }
+
+            guard let target = pendingMode else {
+                isDrainScheduled = false
+                stateLock.unlock()
+                return
+            }
+            let completions = pendingCompletions
+            pendingMode = nil
+            pendingCompletions.removeAll()
+            let alreadyAtTarget = (lastExecutedMode == target)
+            stateLock.unlock()
+
+            let result: Result<PowerMode, Error>
+            if alreadyAtTarget {
+                result = .success(target)
+            } else {
+                do {
+                    try executor(target)
+                    stateLock.lock()
+                    lastExecutionDate = now()
+                    lastExecutedMode = target
+                    stateLock.unlock()
+                    result = .success(target)
+                } catch {
+                    result = .failure(error)
+                }
+            }
+
+            for completion in completions {
+                completion(result)
+            }
+
+            // Loop to check if a new mode arrived while executing.
+        }
+    }
+}
+
 public enum PmsetParser {
     /// Parses output from `pmset -g custom` to extract `lowpowermode` for Battery Power and AC Power.
     public static func parseCustomOutput(_ output: String) -> (battery: PowerMode?, ac: PowerMode?) {
@@ -85,6 +211,12 @@ public enum PmsetParser {
 public final class SystemPowerManager: PowerManaging {
     public static let sudoersFilePath = "/etc/sudoers.d/autopower"
     private let logger: DiagnosticsLogger
+    private lazy var coalescer: PmsetCommandCoalescer = PmsetCommandCoalescer(
+        minSpacingSeconds: PmsetCommandCoalescer.defaultMinSpacingSeconds
+    ) { [weak self] mode in
+        guard let self else { return }
+        try self.executePmsetRaw(mode)
+    }
 
     public init(logger: DiagnosticsLogger = .shared) {
         self.logger = logger
@@ -126,6 +258,14 @@ public final class SystemPowerManager: PowerManaging {
     }
 
     public func setBatteryPowerMode(_ mode: PowerMode) throws {
+        try coalescer.executeSynchronously(mode)
+    }
+
+    public func setBatteryPowerModeCoalesced(_ mode: PowerMode, completion: @escaping (Result<PowerMode, Error>) -> Void) {
+        coalescer.enqueue(mode, completion: completion)
+    }
+
+    private func executePmsetRaw(_ mode: PowerMode) throws {
         let result = runProcess(
             executable: "/usr/bin/sudo",
             arguments: ["-n", "/usr/bin/pmset", "-b", "lowpowermode", mode.pmsetValue]
