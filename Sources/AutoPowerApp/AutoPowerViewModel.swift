@@ -8,6 +8,7 @@ final class AutoPowerViewModel: ObservableObject {
     @Published var liveSavings: DailySavingsSnapshot
     @Published var startAtLogin: Bool
     @Published var cpuUsageLast5Seconds: Double?
+    @Published var cpuHistory: [Double] = []
     @Published var snoozeRemainingSeconds: TimeInterval = 0
     @Published var runningApps: [RunningAppInfo] = []
 
@@ -50,6 +51,9 @@ final class AutoPowerViewModel: ObservableObject {
         snoozeRemainingSeconds = controller.snoozeRemainingSeconds
         if cpuUsageLast5Seconds == nil, let latest = newState.latestCPUUsagePercent {
             cpuUsageLast5Seconds = latest
+            if cpuHistory.isEmpty {
+                cpuHistory = [latest]
+            }
         }
     }
 
@@ -60,6 +64,11 @@ final class AutoPowerViewModel: ObservableObject {
         stopLiveUpdates()
 
         recentCPUTicks.removeAll()
+        if let seed = cpuUsageLast5Seconds ?? controller.state.latestCPUUsagePercent {
+            cpuHistory = [seed]
+        } else {
+            cpuHistory.removeAll()
+        }
         sampleLive5sCPU()
 
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -91,9 +100,20 @@ final class AutoPowerViewModel: ObservableObject {
         if recentCPUTicks.count >= 2, let baseline = recentCPUTicks.first {
             if let usage = HostCPUUsageMonitor.computeUsagePercent(from: baseline.ticks, to: ticks) {
                 cpuUsageLast5Seconds = usage
+                appendCPUHistory(usage)
             }
         } else if let latest = state.latestCPUUsagePercent {
             cpuUsageLast5Seconds = latest
+            if cpuHistory.isEmpty {
+                appendCPUHistory(latest)
+            }
+        }
+    }
+
+    private func appendCPUHistory(_ usage: Double) {
+        cpuHistory.append(usage)
+        if cpuHistory.count > 24 {
+            cpuHistory.removeFirst(cpuHistory.count - 24)
         }
     }
 
