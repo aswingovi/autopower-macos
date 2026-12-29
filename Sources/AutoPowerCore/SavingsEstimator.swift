@@ -72,6 +72,10 @@ public final class DailySavingsTracker {
     public init(settings: AutoPowerSettingsStore, calendar: Calendar = .autoupdatingCurrent) {
         self.settings = settings
         self.calendar = calendar
+        // Migrate/sync persisted lifetime if upgrading from a version that only tracked daily savings.
+        if settings.lifetimeAutoLowPowerSeconds < settings.dailyAutoLowPowerSeconds {
+            settings.lifetimeAutoLowPowerSeconds = settings.dailyAutoLowPowerSeconds
+        }
     }
 
     public var isSessionActive: Bool {
@@ -97,6 +101,10 @@ public final class DailySavingsTracker {
     public func snapshot(at date: Date) -> DailySavingsSnapshot {
         rolloverIfNeeded(now: date)
 
+        if settings.lifetimeAutoLowPowerSeconds < settings.dailyAutoLowPowerSeconds {
+            settings.lifetimeAutoLowPowerSeconds = settings.dailyAutoLowPowerSeconds
+        }
+
         var todaySeconds = settings.dailyAutoLowPowerSeconds
         var lifetimeSeconds = settings.lifetimeAutoLowPowerSeconds
 
@@ -105,6 +113,7 @@ public final class DailySavingsTracker {
             todaySeconds += liveElapsed
             lifetimeSeconds += liveElapsed
         }
+        lifetimeSeconds = max(lifetimeSeconds, todaySeconds)
 
         let deltaWatts = settings.assumedDeltaWatts
         let emissionFactor = settings.gridEmissionFactorGramsPerKWh
@@ -163,6 +172,9 @@ public final class DailySavingsTracker {
     }
 
     private func rolloverIfNeeded(now: Date) {
+        if settings.lifetimeAutoLowPowerSeconds < settings.dailyAutoLowPowerSeconds {
+            settings.lifetimeAutoLowPowerSeconds = settings.dailyAutoLowPowerSeconds
+        }
         let currentKey = dayKey(for: now)
         if settings.savingsDayKey != currentKey {
             settings.savingsDayKey = currentKey

@@ -15,6 +15,7 @@ final class AutoPowerViewModel: ObservableObject {
     private var liveTimer: Timer?
 
     var onRequestCustomThreshold: (() -> Void)?
+    var onRequestCustomCPUThreshold: (() -> Void)?
     var onRequestAuthorizePower: (() -> Void)?
     var onRequestRevokePower: (() -> Void)?
     var onRequestGrantInputPermission: (() -> Void)?

@@ -160,6 +160,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         viewModel.onRequestCustomThreshold = { [weak self] in
             self?.handleCustomThreshold()
         }
+        viewModel.onRequestCustomCPUThreshold = { [weak self] in
+            self?.handleCustomCPUThreshold()
+        }
         viewModel.onRequestAuthorizePower = { [weak self] in
             self?.handleAuthorizePowerControl()
         }
@@ -217,6 +220,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return
         }
         controller.setInactivityThreshold(seconds: (minutes * 60.0).rounded())
+    }
+
+    private func handleCustomCPUThreshold() {
+        popover.performClose(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Custom Low-CPU Threshold"
+        alert.informativeText = "Enter a CPU usage threshold between 5% and 89% (strictly < 90%).\n60% is a practical heuristic, not a fixed Apple throttle limit."
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "Set Threshold")
+        alert.addButton(withTitle: "Cancel")
+
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        input.stringValue = String(Int(controller.state.cpuThresholdPercent.rounded()))
+        alert.accessoryView = input
+
+        let response = alert.runModal()
+        guard response == .alertFirstButtonReturn else { return }
+
+        let raw = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Double(raw), value >= 5.0, value <= 89.0 else {
+            showInfoAlert(
+                title: "Invalid CPU Threshold",
+                message: "Please enter a number between 5 and 89."
+            )
+            return
+        }
+        controller.setCPUThreshold(percent: value.rounded(), syncDefaultWakeThreshold: true)
     }
 
     private func handleGrantInputPermission() {

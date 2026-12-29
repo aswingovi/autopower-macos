@@ -13,7 +13,11 @@ struct AutoPowerPopoverView: View {
         ("15m", 900)
     ]
 
+    private let cpuPresets: [Double] = [15, 25, 40, 60, 75, 85]
+
     private let sustainedPresets: [(label: String, seconds: TimeInterval)] = [
+        ("10s", 10),
+        ("15s", 15),
         ("30s", 30),
         ("1m", 60),
         ("2m", 120),
@@ -21,6 +25,8 @@ struct AutoPowerPopoverView: View {
     ]
 
     private let cooldownPresets: [(label: String, seconds: TimeInterval)] = [
+        ("5s", 5),
+        ("10s", 10),
         ("15s", 15),
         ("30s", 30),
         ("60s", 60)
@@ -378,13 +384,13 @@ struct AutoPowerPopoverView: View {
                     .pickerStyle(.segmented)
                     .controlSize(.small)
 
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 3) {
                         HStack {
-                            Text("CPU Threshold")
+                            Text("Enter Low Power ≤")
                                 .font(.system(size: 10))
                             Spacer()
-                            Text("≤ \(Int(vm.state.cpuThresholdPercent.rounded()))%")
-                                .font(.system(size: 10, design: .monospaced))
+                            Text("\(Int(vm.state.cpuThresholdPercent.rounded()))%")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         }
                         Slider(
@@ -392,17 +398,60 @@ struct AutoPowerPopoverView: View {
                                 get: { vm.state.cpuThresholdPercent },
                                 set: { vm.controller.setCPUThreshold(percent: $0) }
                             ),
-                            in: 5...40,
+                            in: 5...89,
+                            step: 1
+                        )
+                        .controlSize(.mini)
+
+                        HStack(spacing: 3) {
+                            ForEach(cpuPresets, id: \.self) { preset in
+                                chipButton(
+                                    title: "\(Int(preset))%",
+                                    isSelected: Int(vm.state.cpuThresholdPercent.rounded()) == Int(preset)
+                                ) {
+                                    vm.controller.setCPUThreshold(percent: preset, syncDefaultWakeThreshold: true)
+                                }
+                            }
+                            chipButton(
+                                title: "…",
+                                isSelected: !cpuPresets.contains { Int($0) == Int(vm.state.cpuThresholdPercent.rounded()) }
+                            ) {
+                                vm.onRequestCustomCPUThreshold?()
+                            }
+                            .help("Enter custom CPU threshold (5%–89%)")
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack {
+                            Text("Wake to Normal ≥")
+                                .font(.system(size: 10))
+                            Spacer()
+                            Text("\(Int(vm.state.cpuWakeThresholdPercent.rounded()))%")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        let minWake = min(94.0, vm.state.cpuThresholdPercent + 1.0)
+                        Slider(
+                            value: Binding(
+                                get: { max(minWake, vm.state.cpuWakeThresholdPercent) },
+                                set: { vm.controller.setCPUWakeThreshold(percent: $0) }
+                            ),
+                            in: minWake...95,
                             step: 1
                         )
                         .controlSize(.mini)
                     }
 
-                    HStack(spacing: 4) {
+                    Text("60% is a practical heuristic, not a fixed Apple throttle limit.")
+                        .font(.system(size: 8.5))
+                        .foregroundStyle(.tertiary)
+
+                    HStack(spacing: 3) {
                         Text("Sustain")
-                            .font(.system(size: 10))
+                            .font(.system(size: 9.5))
                             .foregroundStyle(.secondary)
-                            .frame(width: 44, alignment: .leading)
+                            .frame(width: 40, alignment: .leading)
                         ForEach(sustainedPresets, id: \.seconds) { preset in
                             chipButton(
                                 title: preset.label,
@@ -413,11 +462,11 @@ struct AutoPowerPopoverView: View {
                         }
                     }
 
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         Text("Cooldown")
-                            .font(.system(size: 10))
+                            .font(.system(size: 9.5))
                             .foregroundStyle(.secondary)
-                            .frame(width: 52, alignment: .leading)
+                            .frame(width: 48, alignment: .leading)
                         ForEach(cooldownPresets, id: \.seconds) { preset in
                             chipButton(
                                 title: preset.label,

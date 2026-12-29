@@ -121,7 +121,8 @@ private final class InMemorySettingsStore: AutoPowerSettingsStore {
     var didAutoPowerEnableLowPowerMode: Bool = false
 
     var isLowCPUTriggerEnabled: Bool = false
-    var cpuThresholdPercent: Double = 15.0
+    var cpuThresholdPercent: Double = 60.0
+    var cpuWakeThresholdPercent: Double = 75.0
     var cpuSustainedDurationSeconds: TimeInterval = 60.0
     var cpuSpikeCooldownSeconds: TimeInterval = 30.0
     var triggerPolicy: TriggerPolicy = .either
@@ -177,7 +178,8 @@ final class AutoPowerCoreTests: XCTestCase {
         includeMouse: Bool = false,
         lowCPUEnabled: Bool = false,
         triggerPolicy: TriggerPolicy = .either,
-        cpuThreshold: Double = 15.0,
+        cpuThreshold: Double = 60.0,
+        cpuWakeThreshold: Double? = nil,
         cpuSustained: TimeInterval = 60.0,
         cpuCooldown: TimeInterval = 30.0,
         calendar: Calendar? = nil
@@ -205,6 +207,7 @@ final class AutoPowerCoreTests: XCTestCase {
         settings.isLowCPUTriggerEnabled = lowCPUEnabled
         settings.triggerPolicy = triggerPolicy
         settings.cpuThresholdPercent = cpuThreshold
+        settings.cpuWakeThresholdPercent = cpuWakeThreshold ?? UserDefaultsSettingsStore.defaultWakeThreshold(for: cpuThreshold)
         settings.cpuSustainedDurationSeconds = cpuSustained
         settings.cpuSpikeCooldownSeconds = cpuCooldown
 
@@ -430,44 +433,115 @@ final class AutoPowerCoreTests: XCTestCase {
             powerSource: .battery,
             lowCPUEnabled: true,
             triggerPolicy: .lowCPUOnly,
-            cpuThreshold: 15.0,
+            cpuThreshold: 60.0,
+            cpuWakeThreshold: 75.0,
             cpuSustained: 60.0,
             cpuCooldown: 30.0
         )
         h.controller.start()
 
-        // Enter Low Power Mode after 60s of <= 15% CPU
-        h.cpu.emit(usagePercent: 10.0)
+        // Enter Low Power Mode after 60s of <= 60% CPU
+        h.cpu.emit(usagePercent: 45.0)
         currentTime = currentTime.addingTimeInterval(60)
-        h.cpu.emit(usagePercent: 12.0)
+        h.cpu.emit(usagePercent: 58.0)
         XCTAssertEqual(h.power.setModeCalls, [.lowPower])
 
-        // 18% is inside the 5% hysteresis deadband (15%..20%) -> does NOT wake/flap
+        // 68% is inside the 15% wake hysteresis deadband (60%..75%) -> does NOT wake/flap
         currentTime = currentTime.addingTimeInterval(10)
-        h.cpu.emit(usagePercent: 18.0)
+        h.cpu.emit(usagePercent: 68.0)
         XCTAssertEqual(h.power.setModeCalls, [.lowPower])
 
-        // 22% >= 20% spike threshold -> wakes to Normal & starts 30s cooldown
+        // 76% >= 75% wake threshold -> wakes to Normal & starts 30s cooldown
         currentTime = currentTime.addingTimeInterval(5)
-        h.cpu.emit(usagePercent: 22.0)
+        h.cpu.emit(usagePercent: 76.0)
         XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
         XCTAssertTrue(h.controller.isInCPUCooldown)
 
-        // Drop back to 8% during cooldown (t+10s) -> must NOT start sustained timer yet
+        // Drop back to 30% during cooldown (t+10s) -> must NOT start sustained timer yet
         currentTime = currentTime.addingTimeInterval(10)
-        h.cpu.emit(usagePercent: 8.0)
+        h.cpu.emit(usagePercent: 30.0)
         XCTAssertTrue(h.controller.isInCPUCooldown)
 
         // Cooldown ends at t+30s; first sample after cooldown starts fresh 60s window
         currentTime = currentTime.addingTimeInterval(25) // total 35s since spike
-        h.cpu.emit(usagePercent: 8.0)
+        h.cpu.emit(usagePercent: 30.0)
         XCTAssertFalse(h.controller.isInCPUCooldown)
         XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
 
         // After 60s sustained post-cooldown -> re-enters Low Power Mode cleanly
         currentTime = currentTime.addingTimeInterval(60)
-        h.cpu.emit(usagePercent: 8.0)
+        h.cpu.emit(usagePercent: 30.0)
         XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal, .lowPower])
+    }
+
+    func testHighCPUThresholdUpTo89PercentAndWakeCappingAt95Percent() {
+        let suiteName = "AutoPowerTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = UserDefaultsSettingsStore(defaults: defaults)
+        // Default heuristic is 60% low / 75% wake
+        XCTAssertEqual(store.cpuThresholdPercent, 60.0)
+        XCTAssertEqual(store.cpuWakeThresholdPercent, 75.0)
+
+        // Strictly < 90% clamp
+        store.cpuThresholdPercent = 94.0
+        XCTAssertEqual(store.cpuThresholdPercent, 89.0)
+        store.cpuWakeThresholdPercent = 99.0
+        XCTAssertEqual(store.cpuWakeThresholdPercent, 95.0)
+
+        // Default wake for 85% caps cleanly at 95%
+        XCTAssertEqual(UserDefaultsSettingsStore.defaultWakeThreshold(for: 85.0), 95.0)
+
+        let h = makeHarness(
+            batteryMode: .normal,
+            powerSource: .battery,
+            lowCPUEnabled: true,
+            triggerPolicy: .lowCPUOnly,
+            cpuThreshold: 89.0,
+            cpuWakeThreshold: 95.0,
+            cpuSustained: 10.0,
+            cpuCooldown: 5.0
+        )
+        h.controller.start()
+
+        h.cpu.emit(usagePercent: 88.0)
+        currentTime = currentTime.addingTimeInterval(10)
+        h.cpu.emit(usagePercent: 89.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+
+        // 92% stays in hysteresis band (< 95%)
+        currentTime = currentTime.addingTimeInterval(5)
+        h.cpu.emit(usagePercent: 92.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+
+        // 95% wakes to Normal
+        currentTime = currentTime.addingTimeInterval(5)
+        h.cpu.emit(usagePercent: 95.0)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
+    }
+
+    func testLifetimeSavingsMigratesPreExistingDailySavingsAndTracksLive() {
+        let cal = utcCalendar()
+        let nowDate = cal.date(from: DateComponents(year: 2026, month: 12, day: 29, hour: 17, minute: 0, second: 0))!
+
+        let settings = InMemorySettingsStore()
+        settings.savingsDayKey = "2026-12-29"
+        settings.dailyAutoLowPowerSeconds = 241 // 4m 1s pre-existing today savings (~0.17 Wh)
+        settings.lifetimeAutoLowPowerSeconds = 0 // upgrading from build without lifetime key
+
+        let tracker = DailySavingsTracker(settings: settings, calendar: cal)
+        let initial = tracker.snapshot(at: nowDate)
+        XCTAssertEqual(initial.autoLowPowerSeconds, 241, accuracy: 0.1)
+        XCTAssertEqual(initial.lifetimeAutoLowPowerSeconds, 241, accuracy: 0.1)
+        XCTAssertGreaterThan(initial.lifetimeWattHoursSaved, 0.16)
+        XCTAssertGreaterThan(initial.lifetimeCO2GramsSaved, 0.1)
+
+        // Live session increments both Today and Lifetime in real time
+        tracker.beginAutoLowPowerSession(at: nowDate)
+        let live = tracker.snapshot(at: nowDate.addingTimeInterval(60))
+        XCTAssertEqual(live.autoLowPowerSeconds, 301, accuracy: 0.1)
+        XCTAssertEqual(live.lifetimeAutoLowPowerSeconds, 301, accuracy: 0.1)
     }
 
     func testBothPolicyRequiresBothIdleAndSustainedLowCPU() {
@@ -602,10 +676,10 @@ final class AutoPowerCoreTests: XCTestCase {
         XCTAssertTrue(events[2].body.contains("Inactive for 5m"))
 
         currentTime = currentTime.addingTimeInterval(10)
-        h.cpu.emit(usagePercent: 35.0)
+        h.cpu.emit(usagePercent: 45.0)
         XCTAssertEqual(events.count, 4)
         XCTAssertEqual(events[3].targetMode, .normal)
-        XCTAssertTrue(events[3].body.contains("CPU usage rose to 35%"))
+        XCTAssertTrue(events[3].body.contains("CPU usage rose to 45%"))
 
         // Disabling notifications suppresses events without blocking power transitions
         h.controller.setNotificationsEnabled(false)

@@ -61,6 +61,7 @@ public struct AutoPowerState: Equatable, Sendable {
     // Low-CPU trigger state
     public let isLowCPUTriggerEnabled: Bool
     public let cpuThresholdPercent: Double
+    public let cpuWakeThresholdPercent: Double
     public let cpuSustainedDurationSeconds: TimeInterval
     public let cpuSpikeCooldownSeconds: TimeInterval
     public let triggerPolicy: TriggerPolicy
@@ -209,6 +210,7 @@ public final class AutoPowerController {
             lastError: lastError,
             isLowCPUTriggerEnabled: settings.isLowCPUTriggerEnabled,
             cpuThresholdPercent: settings.cpuThresholdPercent,
+            cpuWakeThresholdPercent: settings.cpuWakeThresholdPercent,
             cpuSustainedDurationSeconds: settings.cpuSustainedDurationSeconds,
             cpuSpikeCooldownSeconds: settings.cpuSpikeCooldownSeconds,
             triggerPolicy: settings.triggerPolicy,
@@ -334,12 +336,32 @@ public final class AutoPowerController {
         notifyStateChanged()
     }
 
-    public func setCPUThreshold(percent: Double) {
+    public func setCPUThreshold(percent: Double, syncDefaultWakeThreshold: Bool = false) {
         let previous = settings.cpuThresholdPercent
+        let previousDefaultWake = UserDefaultsSettingsStore.defaultWakeThreshold(for: previous)
+        let wasUsingDefaultWake = abs(settings.cpuWakeThresholdPercent - previousDefaultWake) < 0.5
+
         settings.cpuThresholdPercent = percent
         let updated = settings.cpuThresholdPercent
+
+        if syncDefaultWakeThreshold || wasUsingDefaultWake || settings.cpuWakeThresholdPercent <= updated {
+            settings.cpuWakeThresholdPercent = UserDefaultsSettingsStore.defaultWakeThreshold(for: updated)
+        }
+
+        guard abs(previous - updated) > 0.01 else {
+            notifyStateChanged()
+            return
+        }
+        logger.info("Low-CPU threshold updated to \(Int(updated.rounded()))% (wake above \(Int(settings.cpuWakeThresholdPercent.rounded()))%).")
+        notifyStateChanged()
+    }
+
+    public func setCPUWakeThreshold(percent: Double) {
+        let previous = settings.cpuWakeThresholdPercent
+        settings.cpuWakeThresholdPercent = percent
+        let updated = settings.cpuWakeThresholdPercent
         guard abs(previous - updated) > 0.01 else { return }
-        logger.info("Low-CPU threshold updated to \(Int(updated.rounded()))%.")
+        logger.info("CPU wake-above threshold updated to \(Int(updated.rounded()))%.")
         notifyStateChanged()
     }
 
@@ -526,7 +548,10 @@ public final class AutoPowerController {
 
         let currentTime = now()
         let threshold = settings.cpuThresholdPercent
-        let spikeExitThreshold = min(100.0, threshold + Self.cpuHysteresisMarginPercent)
+        let spikeExitThreshold = min(
+            UserDefaultsSettingsStore.maxCPUWakeThresholdPercent,
+            max(threshold + 1.0, settings.cpuWakeThresholdPercent)
+        )
 
         if clamped >= spikeExitThreshold {
             // CPU spike detected: clear sustained low-CPU window and enter cooldown to prevent flapping.

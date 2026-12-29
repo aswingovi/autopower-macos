@@ -127,6 +127,7 @@ public protocol AutoPowerSettingsStore: AnyObject {
     // Low-CPU trigger settings
     var isLowCPUTriggerEnabled: Bool { get set }
     var cpuThresholdPercent: Double { get set }
+    var cpuWakeThresholdPercent: Double { get set }
     var cpuSustainedDurationSeconds: TimeInterval { get set }
     var cpuSpikeCooldownSeconds: TimeInterval { get set }
     var triggerPolicy: TriggerPolicy { get set }
@@ -148,16 +149,19 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
     public static let minThresholdSeconds: TimeInterval = 10
     public static let maxThresholdSeconds: TimeInterval = 7200 // 2 hours
 
-    public static let defaultCPUThresholdPercent: Double = 15.0
+    public static let defaultCPUThresholdPercent: Double = 60.0
     public static let minCPUThresholdPercent: Double = 5.0
-    public static let maxCPUThresholdPercent: Double = 40.0
+    public static let maxCPUThresholdPercent: Double = 89.0
+
+    public static let defaultCPUWakeHysteresisDelta: Double = 15.0
+    public static let maxCPUWakeThresholdPercent: Double = 95.0
 
     public static let defaultCPUSustainedSeconds: TimeInterval = 60.0
-    public static let minCPUSustainedSeconds: TimeInterval = 30.0
+    public static let minCPUSustainedSeconds: TimeInterval = 10.0
     public static let maxCPUSustainedSeconds: TimeInterval = 300.0
 
     public static let defaultCPUSpikeCooldownSeconds: TimeInterval = 30.0
-    public static let minCPUSpikeCooldownSeconds: TimeInterval = 10.0
+    public static let minCPUSpikeCooldownSeconds: TimeInterval = 5.0
     public static let maxCPUSpikeCooldownSeconds: TimeInterval = 180.0
 
     public static let defaultAssumedDeltaWatts: Double = 2.5
@@ -182,6 +186,7 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
 
         static let isLowCPUTriggerEnabled = "AutoPower.isLowCPUTriggerEnabled"
         static let cpuThresholdPercent = "AutoPower.cpuThresholdPercent"
+        static let cpuWakeThresholdPercent = "AutoPower.cpuWakeThresholdPercent"
         static let cpuSustainedDurationSeconds = "AutoPower.cpuSustainedDurationSeconds"
         static let cpuSpikeCooldownSeconds = "AutoPower.cpuSpikeCooldownSeconds"
         static let triggerPolicy = "AutoPower.triggerPolicy"
@@ -207,6 +212,7 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
             Keys.didAutoPowerEnableLowPowerMode: false,
             Keys.isLowCPUTriggerEnabled: false,
             Keys.cpuThresholdPercent: Self.defaultCPUThresholdPercent,
+            Keys.cpuWakeThresholdPercent: Self.defaultWakeThreshold(for: Self.defaultCPUThresholdPercent),
             Keys.cpuSustainedDurationSeconds: Self.defaultCPUSustainedSeconds,
             Keys.cpuSpikeCooldownSeconds: Self.defaultCPUSpikeCooldownSeconds,
             Keys.triggerPolicy: TriggerPolicy.either.rawValue,
@@ -254,6 +260,10 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
         set { defaults.set(newValue, forKey: Keys.isLowCPUTriggerEnabled) }
     }
 
+    public static func defaultWakeThreshold(for lowThreshold: Double) -> Double {
+        min(maxCPUWakeThresholdPercent, max(lowThreshold + 1.0, lowThreshold + defaultCPUWakeHysteresisDelta))
+    }
+
     public var cpuThresholdPercent: Double {
         get {
             let stored = defaults.double(forKey: Keys.cpuThresholdPercent)
@@ -263,6 +273,20 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
         set {
             let clamped = min(max(newValue, Self.minCPUThresholdPercent), Self.maxCPUThresholdPercent)
             defaults.set(clamped, forKey: Keys.cpuThresholdPercent)
+        }
+    }
+
+    public var cpuWakeThresholdPercent: Double {
+        get {
+            let low = cpuThresholdPercent
+            let stored = defaults.double(forKey: Keys.cpuWakeThresholdPercent)
+            let base = stored > 0 ? stored : Self.defaultWakeThreshold(for: low)
+            return min(Self.maxCPUWakeThresholdPercent, max(low + 1.0, base))
+        }
+        set {
+            let low = cpuThresholdPercent
+            let clamped = min(Self.maxCPUWakeThresholdPercent, max(low + 1.0, newValue))
+            defaults.set(clamped, forKey: Keys.cpuWakeThresholdPercent)
         }
     }
 
