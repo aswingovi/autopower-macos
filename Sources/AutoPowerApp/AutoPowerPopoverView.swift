@@ -357,7 +357,7 @@ struct AutoPowerPopoverView: View {
                 VStack(alignment: .leading, spacing: 0.5) {
                     Text("Low-CPU Trigger")
                         .font(.system(size: 11, weight: .semibold))
-                    Text("Sampled every 8s on battery only")
+                    Text("Sampled every 5s on battery only")
                         .font(.system(size: 9))
                         .foregroundStyle(.secondary)
                 }

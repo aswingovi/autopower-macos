@@ -688,4 +688,67 @@ final class AutoPowerCoreTests: XCTestCase {
         XCTAssertEqual(h.controller.state.batteryPowerMode, .lowPower)
         XCTAssertEqual(events.count, 4)
     }
+
+    func testEitherPolicyTriggersLowCPUEvenWhenMouseMovesDuringSustainWindow() {
+        let h = makeHarness(
+            batteryMode: .normal,
+            powerSource: .battery,
+            threshold: 60,
+            includeMouse: true,
+            lowCPUEnabled: true,
+            triggerPolicy: .either,
+            cpuThreshold: 60.0,
+            cpuWakeThreshold: 75.0,
+            cpuSustained: 10.0,
+            cpuCooldown: 5.0
+        )
+        h.controller.start()
+
+        // t=0: CPU at 17% starts sustain window
+        h.cpu.emit(usagePercent: 17.0)
+        XCTAssertEqual(h.power.setModeCalls, [])
+
+        // Mouse moves repeatedly during sustain window -> must NOT wipe low-CPU sustain!
+        currentTime = currentTime.addingTimeInterval(3)
+        h.input.emit(.mouse)
+        currentTime = currentTime.addingTimeInterval(2)
+        h.cpu.emit(usagePercent: 17.0)
+        XCTAssertEqual(h.power.setModeCalls, [])
+
+        currentTime = currentTime.addingTimeInterval(2)
+        h.input.emit(.mouse)
+        currentTime = currentTime.addingTimeInterval(3) // total 10s since first low-CPU sample
+        h.cpu.emit(usagePercent: 17.0)
+
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+        XCTAssertEqual(h.controller.state.autoLowPowerReason, .lowCPU)
+
+        // Keypress while in AutoPower LPM wakes to Normal and starts 5s cooldown
+        currentTime = currentTime.addingTimeInterval(2)
+        h.input.emit(.keyboard)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower, .normal])
+        XCTAssertTrue(h.controller.isInCPUCooldown)
+    }
+
+    func testManualLowPowerModeIsNotOverriddenByMouseOrKeyboardActivity() {
+        let h = makeHarness(
+            batteryMode: .normal,
+            powerSource: .battery,
+            threshold: 60,
+            includeMouse: true,
+            lowCPUEnabled: true,
+            triggerPolicy: .either
+        )
+        h.controller.start()
+
+        h.controller.setManualPowerMode(.lowPower)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+
+        // Mouse & keyboard activity must NOT override explicit manual Low Power Mode
+        currentTime = currentTime.addingTimeInterval(2)
+        h.input.emit(.mouse)
+        h.input.emit(.keyboard)
+        XCTAssertEqual(h.power.setModeCalls, [.lowPower])
+        XCTAssertEqual(h.controller.state.batteryPowerMode, .lowPower)
+    }
 }

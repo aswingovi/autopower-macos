@@ -141,6 +141,7 @@ public final class AutoPowerController {
     private var isSleeping: Bool = false
     private var pendingTargetMode: PowerMode?
     private var lastError: String?
+    private var isManualLowPowerOverride: Bool = false
 
     // Low-CPU tracking
     private var latestCPUUsagePercent: Double?
@@ -348,11 +349,15 @@ public final class AutoPowerController {
             settings.cpuWakeThresholdPercent = UserDefaultsSettingsStore.defaultWakeThreshold(for: updated)
         }
 
-        guard abs(previous - updated) > 0.01 else {
-            notifyStateChanged()
-            return
+        if abs(previous - updated) > 0.01 {
+            logger.info("Low-CPU threshold updated to \(Int(updated.rounded()))% (wake above \(Int(settings.cpuWakeThresholdPercent.rounded()))%).")
         }
-        logger.info("Low-CPU threshold updated to \(Int(updated.rounded()))% (wake above \(Int(settings.cpuWakeThresholdPercent.rounded()))%).")
+        if settings.isEnabled && !isSleeping && powerSource == .battery && effectiveTriggerPolicy != .idleOnly {
+            if let latest = latestCPUUsagePercent, latest <= updated, lowCPUSustainedStartDate == nil, !isInCPUCooldown {
+                lowCPUSustainedStartDate = now()
+            }
+            evaluateTriggersAndTimer()
+        }
         notifyStateChanged()
     }
 
@@ -371,6 +376,9 @@ public final class AutoPowerController {
         let updated = settings.cpuSustainedDurationSeconds
         guard abs(previous - updated) > 0.01 else { return }
         logger.info("Low-CPU sustained duration updated to \(Int(updated))s.")
+        if settings.isEnabled && !isSleeping && powerSource == .battery && effectiveTriggerPolicy != .idleOnly {
+            evaluateTriggersAndTimer()
+        }
         notifyStateChanged()
     }
 
@@ -425,6 +433,7 @@ public final class AutoPowerController {
         logger.info("Manual selection requested: \(mode.displayName).")
         settings.didAutoPowerEnableLowPowerMode = false
         autoLowPowerReason = nil
+        isManualLowPowerOverride = (mode == .lowPower)
         savingsTracker.endAutoLowPowerSession(at: now())
 
         if mode == .normal {
@@ -512,14 +521,29 @@ public final class AutoPowerController {
             return
         }
 
-        lastActivityDate = now()
-        lowCPUSustainedStartDate = nil
+        let currentTime = now()
+        lastActivityDate = currentTime
 
         guard settings.isEnabled, !isSleeping, powerSource == .battery else {
             return
         }
 
+        // Respect explicit manual Low Power Mode selection; do not override it on mouse/keyboard activity.
+        if isManualLowPowerOverride && batteryPowerMode == .lowPower {
+            return
+        }
+
+        // Avoid duplicate wake logs/commands while a Normal transition is already in flight.
+        if pendingTargetMode == .normal {
+            return
+        }
+
         if batteryPowerMode == .lowPower || pendingTargetMode == .lowPower {
+            // Waking from Low Power Mode resets the sustained low-CPU window and applies a brief cooldown.
+            lowCPUSustainedStartDate = nil
+            if effectiveTriggerPolicy != .idleOnly {
+                cpuCooldownUntil = currentTime.addingTimeInterval(settings.cpuSpikeCooldownSeconds)
+            }
             logger.info("Activity detected (\(kind)); switching immediately to Normal Power Mode.")
             let wakeLabel = (kind == .mouse) ? "Mouse activity detected" : "Keyboard activity detected"
             let event = PowerTransitionEvent(
@@ -531,8 +555,12 @@ public final class AutoPowerController {
             if usesIdleTrigger {
                 armInactivityTimer(delay: settings.inactivityThresholdSeconds)
             }
-        } else if usesIdleTrigger && !timerScheduler.isScheduled {
-            armInactivityTimer(delay: settings.inactivityThresholdSeconds)
+        } else {
+            // In Normal Power Mode: do NOT wipe `lowCPUSustainedStartDate` for `either` or `lowCPUOnly`,
+            // so mouse movements or light activity do not prevent sustained Low-CPU from triggering.
+            if usesIdleTrigger && !timerScheduler.isScheduled {
+                armInactivityTimer(delay: settings.inactivityThresholdSeconds)
+            }
         }
     }
 
@@ -632,6 +660,7 @@ public final class AutoPowerController {
 
         if powerSource == .battery {
             if batteryPowerMode == .normal {
+                isManualLowPowerOverride = false
                 if settings.didAutoPowerEnableLowPowerMode && pendingTargetMode != .lowPower {
                     settings.didAutoPowerEnableLowPowerMode = false
                     autoLowPowerReason = nil

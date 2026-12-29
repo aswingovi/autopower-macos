@@ -12,7 +12,7 @@ public protocol CPUUsageMonitoring: AnyObject {
 /// Lightweight host CPU usage sampler using Mach `host_statistics(HOST_CPU_LOAD_INFO)`.
 /// Runs only when explicitly started (on battery, enabled, awake) and uses timer leeway for energy efficiency.
 public final class HostCPUUsageMonitor: CPUUsageMonitoring {
-    public static let defaultSampleInterval: TimeInterval = 8.0
+    public static let defaultSampleInterval: TimeInterval = 5.0
 
     public var onSample: ((Double) -> Void)?
     public private(set) var latestUsagePercent: Double?
