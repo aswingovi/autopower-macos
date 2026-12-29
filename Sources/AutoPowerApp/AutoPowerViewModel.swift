@@ -21,6 +21,7 @@ final class AutoPowerViewModel: ObservableObject {
     var onRequestOpenInputSettings: (() -> Void)?
     var onRequestOpenDiagnosticLog: (() -> Void)?
     var onRequestQuit: (() -> Void)?
+    var onNotificationsToggled: ((Bool) -> Void)?
     var onAlert: ((String, String) -> Void)?
 
     init(

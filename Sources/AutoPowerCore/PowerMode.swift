@@ -94,6 +94,18 @@ public enum AutoLowPowerReason: String, Equatable, Sendable {
     case both
 }
 
+public struct PowerTransitionEvent: Equatable, Sendable {
+    public let targetMode: PowerMode
+    public let title: String
+    public let body: String
+
+    public init(targetMode: PowerMode, title: String, body: String) {
+        self.targetMode = targetMode
+        self.title = title
+        self.body = body
+    }
+}
+
 public struct PowerModeSnapshot: Equatable, Sendable {
     public let batteryMode: PowerMode?
     public let acMode: PowerMode?
@@ -119,12 +131,16 @@ public protocol AutoPowerSettingsStore: AnyObject {
     var cpuSpikeCooldownSeconds: TimeInterval { get set }
     var triggerPolicy: TriggerPolicy { get set }
 
-    // Daily savings estimator settings & persisted counters
+    // Notifications
+    var isNotificationsEnabled: Bool { get set }
+
+    // Daily & lifetime savings estimator settings & persisted counters
     var assumedDeltaWatts: Double { get set }
     var gridEmissionFactorGramsPerKWh: Double { get set }
     var nominalPackWattHours: Double { get set }
     var savingsDayKey: String { get set }
     var dailyAutoLowPowerSeconds: TimeInterval { get set }
+    var lifetimeAutoLowPowerSeconds: TimeInterval { get set }
 }
 
 public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
@@ -170,11 +186,14 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
         static let cpuSpikeCooldownSeconds = "AutoPower.cpuSpikeCooldownSeconds"
         static let triggerPolicy = "AutoPower.triggerPolicy"
 
+        static let isNotificationsEnabled = "AutoPower.isNotificationsEnabled"
+
         static let assumedDeltaWatts = "AutoPower.assumedDeltaWatts"
         static let gridEmissionFactorGramsPerKWh = "AutoPower.gridEmissionFactorGramsPerKWh"
         static let nominalPackWattHours = "AutoPower.nominalPackWattHours"
         static let savingsDayKey = "AutoPower.savingsDayKey"
         static let dailyAutoLowPowerSeconds = "AutoPower.dailyAutoLowPowerSeconds"
+        static let lifetimeAutoLowPowerSeconds = "AutoPower.lifetimeAutoLowPowerSeconds"
     }
 
     private let defaults: UserDefaults
@@ -191,11 +210,13 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
             Keys.cpuSustainedDurationSeconds: Self.defaultCPUSustainedSeconds,
             Keys.cpuSpikeCooldownSeconds: Self.defaultCPUSpikeCooldownSeconds,
             Keys.triggerPolicy: TriggerPolicy.either.rawValue,
+            Keys.isNotificationsEnabled: true,
             Keys.assumedDeltaWatts: Self.defaultAssumedDeltaWatts,
             Keys.gridEmissionFactorGramsPerKWh: Self.defaultGridEmissionFactor,
             Keys.nominalPackWattHours: Self.defaultNominalPackWattHours,
             Keys.savingsDayKey: "",
-            Keys.dailyAutoLowPowerSeconds: 0.0
+            Keys.dailyAutoLowPowerSeconds: 0.0,
+            Keys.lifetimeAutoLowPowerSeconds: 0.0
         ])
     }
 
@@ -282,6 +303,11 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
         }
     }
 
+    public var isNotificationsEnabled: Bool {
+        get { defaults.bool(forKey: Keys.isNotificationsEnabled) }
+        set { defaults.set(newValue, forKey: Keys.isNotificationsEnabled) }
+    }
+
     public var assumedDeltaWatts: Double {
         get {
             let stored = defaults.double(forKey: Keys.assumedDeltaWatts)
@@ -326,6 +352,11 @@ public final class UserDefaultsSettingsStore: AutoPowerSettingsStore {
     public var dailyAutoLowPowerSeconds: TimeInterval {
         get { max(0, defaults.double(forKey: Keys.dailyAutoLowPowerSeconds)) }
         set { defaults.set(max(0, newValue), forKey: Keys.dailyAutoLowPowerSeconds) }
+    }
+
+    public var lifetimeAutoLowPowerSeconds: TimeInterval {
+        get { max(0, defaults.double(forKey: Keys.lifetimeAutoLowPowerSeconds)) }
+        set { defaults.set(max(0, newValue), forKey: Keys.lifetimeAutoLowPowerSeconds) }
     }
 }
 

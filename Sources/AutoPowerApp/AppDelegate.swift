@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var controller: AutoPowerController!
     private var viewModel: AutoPowerViewModel!
     private let loginItemManager = LoginItemManager()
+    private let notificationManager = NotificationManager()
     private let logger = DiagnosticsLogger.shared
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -57,6 +58,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
 
+        controller.onAutomaticPowerTransition = { [weak self] event in
+            DispatchQueue.main.async {
+                self?.notificationManager.post(event)
+            }
+        }
+
+        if settings.isNotificationsEnabled {
+            notificationManager.requestAuthorizationIfNeeded()
+        }
+
         controller.start()
         updateStatusIcon(for: controller.state)
         viewModel.applyState(controller.state)
@@ -78,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         let hostingController = NSHostingController(rootView: AutoPowerPopoverView(vm: viewModel))
+        hostingController.sizingOptions = [.preferredContentSize]
         popover = NSPopover()
         popover.behavior = .transient
         popover.animates = true
@@ -100,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverWillShow(_ notification: Notification) {
         viewModel.startLiveUpdates()
+        popover.contentViewController?.view.layoutSubtreeIfNeeded()
     }
 
     func popoverDidClose(_ notification: Notification) {
@@ -164,6 +177,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         viewModel.onRequestQuit = {
             NSApp.terminate(nil)
+        }
+        viewModel.onNotificationsToggled = { [weak self] enabled in
+            if enabled {
+                self?.notificationManager.requestAuthorizationIfNeeded()
+            }
         }
         viewModel.onAlert = { [weak self] title, message in
             self?.showInfoAlert(title: title, message: message)

@@ -1,5 +1,7 @@
 # AutoPower for macOS
 
+*by Stillform Tools*
+
 A lightweight, native Swift menu-bar app for Apple Silicon Macs that automatically switches macOS between **Normal Power Mode** and **Low Power Mode** on battery based on keyboard inactivity and/or sustained low CPU usage.
 
 ## Features
@@ -9,9 +11,10 @@ A lightweight, native Swift menu-bar app for Apple Silicon Macs that automatical
 - **Customizable Low-CPU Trigger**:
   - Lightweight Mach `host_statistics(HOST_CPU_LOAD_INFO)` sampler running every 8s **only when enabled and on battery** (automatically paused on AC power and during sleep).
   - Configurable **CPU threshold** (`5%`–`40%`), **sustained duration** (`30s`–`5m`), **trigger policy** (`Idle Only`, `Low CPU Only`, `Either`, or `Both`), and **hysteresis (+5% deadband) + post-spike cooldown** (`15s`–`60s`) to prevent flapping.
-- **Daily Battery & CO₂ Savings Estimator**:
-  - Tracks cumulative time spent strictly in **AutoPower-triggered** Low Power Mode per local calendar day (resets automatically at local midnight; excludes manual/OS Low Power Mode and sleep).
-  - Displays clearly labelled rough estimates for **Wh saved**, **battery-% equivalent**, and **gCO₂ saved** today, with configurable assumed ΔWatts, pack Wh (auto-detected from `IOKit` where available), and regional grid emission factor.
+- **Daily & Lifetime Battery & CO₂ Savings Estimator**:
+  - Tracks cumulative time spent strictly in **AutoPower-triggered** Low Power Mode per local calendar day (resets automatically at local midnight; excludes manual/OS Low Power Mode and sleep) alongside **Lifetime** cumulative totals that survive midnight rollovers.
+  - Displays clearly labelled rough/fun estimates for **Today's Wh, battery-% equivalent, and gCO₂ saved** plus **Lifetime Wh, CO₂ (g/kg), and fun equivalents** (smartphone charges & car travel meters), with configurable assumed ΔWatts, pack Wh (auto-detected from `IOKit` where available), and regional grid emission factor.
+- **Native macOS Notifications**: Optional `UNUserNotificationCenter` banners (default ON) explaining why AutoPower switched modes (e.g., *"Low Power Mode enabled — CPU usage below 15% for 1m"* or *"Normal Power Mode restored — Keyboard activity detected"*), failing gracefully if permission is denied.
 - **Modern Native SwiftUI Popover**: Compact vibrancy-enabled `NSPopover` anchored to `NSStatusItem` with status header, savings card, trigger controls, manual Normal/Low Power override, Start at Login (`SMAppService.mainApp`), and diagnostics.
 - **Safe Power & Sleep Lifecycle**: Uses event-driven `IOKit.ps` and `NSWorkspace` notifications. Automatically restores Normal Power Mode on disable or quit *only* if AutoPower enabled Low Power Mode (respects manual Low Power Mode).
 

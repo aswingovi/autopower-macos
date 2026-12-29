@@ -70,7 +70,10 @@ public struct AutoPowerState: Equatable, Sendable {
     public let isInCPUCooldown: Bool
     public let autoLowPowerReason: AutoLowPowerReason?
 
-    // Daily savings state
+    // Notifications
+    public let isNotificationsEnabled: Bool
+
+    // Daily & lifetime savings state
     public let dailySavings: DailySavingsSnapshot
 
     public var effectiveStatusSummary: String {
@@ -114,6 +117,7 @@ public final class AutoPowerController {
     public static let cpuHysteresisMarginPercent: Double = 5.0
 
     public var onStateChanged: ((AutoPowerState) -> Void)?
+    public var onAutomaticPowerTransition: ((PowerTransitionEvent) -> Void)?
 
     private let powerManager: PowerManaging
     private let inputMonitor: InputMonitoring
@@ -213,6 +217,7 @@ public final class AutoPowerController {
             isCPUMonitoring: cpuMonitor.isMonitoring,
             isInCPUCooldown: isInCPUCooldown,
             autoLowPowerReason: autoLowPowerReason,
+            isNotificationsEnabled: settings.isNotificationsEnabled,
             dailySavings: savingsTracker.snapshot(at: currentTime)
         )
     }
@@ -366,6 +371,13 @@ public final class AutoPowerController {
         notifyStateChanged()
     }
 
+    public func setNotificationsEnabled(_ enabled: Bool) {
+        guard settings.isNotificationsEnabled != enabled else { return }
+        settings.isNotificationsEnabled = enabled
+        logger.info("Automatic power-mode notifications \(enabled ? "enabled" : "disabled").")
+        notifyStateChanged()
+    }
+
     public func setAssumedDeltaWatts(_ watts: Double) {
         settings.assumedDeltaWatts = watts
         notifyStateChanged()
@@ -487,7 +499,13 @@ public final class AutoPowerController {
 
         if batteryPowerMode == .lowPower || pendingTargetMode == .lowPower {
             logger.info("Activity detected (\(kind)); switching immediately to Normal Power Mode.")
-            applyBatteryPowerMode(.normal, origin: .autoPower, reason: nil, synchronous: executePowerCommandsSynchronously)
+            let wakeLabel = (kind == .mouse) ? "Mouse activity detected" : "Keyboard activity detected"
+            let event = PowerTransitionEvent(
+                targetMode: .normal,
+                title: "Normal Power Mode Restored",
+                body: "Normal Power Mode restored — \(wakeLabel)"
+            )
+            applyBatteryPowerMode(.normal, origin: .autoPower, reason: nil, notificationEvent: event, synchronous: executePowerCommandsSynchronously)
             if usesIdleTrigger {
                 armInactivityTimer(delay: settings.inactivityThresholdSeconds)
             }
@@ -516,12 +534,18 @@ public final class AutoPowerController {
             cpuCooldownUntil = currentTime.addingTimeInterval(settings.cpuSpikeCooldownSeconds)
 
             if batteryPowerMode == .lowPower && settings.didAutoPowerEnableLowPowerMode {
-                let shouldWakeOnSpike = (policy == .lowCPUOnly) || (policy == .both) || (autoLowPowerReason == .lowCPU)
+                let shouldWakeOnSpike = (policy == .lowCPUOnly) || (policy == .both) || (policy == .either)
                 if shouldWakeOnSpike {
                     logger.info("CPU spike (\(String(format: "%.1f", clamped))% >= \(String(format: "%.1f", spikeExitThreshold))%); restoring Normal Power Mode with \(Int(settings.cpuSpikeCooldownSeconds))s cooldown.")
-                    applyBatteryPowerMode(.normal, origin: .autoPower, reason: nil, synchronous: executePowerCommandsSynchronously)
+                    lastActivityDate = currentTime
+                    let event = PowerTransitionEvent(
+                        targetMode: .normal,
+                        title: "Normal Power Mode Restored",
+                        body: "Normal Power Mode restored — CPU usage rose to \(Int(clamped.rounded()))%"
+                    )
+                    applyBatteryPowerMode(.normal, origin: .autoPower, reason: nil, notificationEvent: event, synchronous: executePowerCommandsSynchronously)
                     if usesIdleTrigger {
-                        evaluateTimerForCurrentState()
+                        armInactivityTimer(delay: settings.inactivityThresholdSeconds)
                     }
                 }
             }
@@ -717,7 +741,8 @@ public final class AutoPowerController {
         if let reason = triggeredReason {
             if batteryPowerMode != .lowPower {
                 logger.info("Trigger condition met (\(reason.rawValue), policy=\(policy.rawValue)); switching to Low Power Mode.")
-                applyBatteryPowerMode(.lowPower, origin: .autoPower, reason: reason, synchronous: executePowerCommandsSynchronously)
+                let event = makeLowPowerTransitionEvent(for: reason)
+                applyBatteryPowerMode(.lowPower, origin: .autoPower, reason: reason, notificationEvent: event, synchronous: executePowerCommandsSynchronously)
             }
             timerScheduler.cancel()
         } else if batteryPowerMode == .normal && usesIdleTrigger && inputMonitor.isMonitoring {
@@ -758,10 +783,31 @@ public final class AutoPowerController {
         }
     }
 
+    private func makeLowPowerTransitionEvent(for reason: AutoLowPowerReason) -> PowerTransitionEvent {
+        let idleText = DurationFormatter.formatCompact(settings.inactivityThresholdSeconds)
+        let cpuPct = Int(settings.cpuThresholdPercent.rounded())
+        let cpuDur = DurationFormatter.formatCompact(settings.cpuSustainedDurationSeconds)
+        let body: String
+        switch reason {
+        case .idle:
+            body = "Low Power Mode enabled — Inactive for \(idleText)"
+        case .lowCPU:
+            body = "Low Power Mode enabled — CPU usage below \(cpuPct)% for \(cpuDur)"
+        case .both:
+            body = "Low Power Mode enabled — Inactive for \(idleText) & CPU below \(cpuPct)% for \(cpuDur)"
+        }
+        return PowerTransitionEvent(
+            targetMode: .lowPower,
+            title: "Low Power Mode Enabled",
+            body: body
+        )
+    }
+
     private func applyBatteryPowerMode(
         _ target: PowerMode,
         origin: PowerModeOrigin,
         reason: AutoLowPowerReason?,
+        notificationEvent: PowerTransitionEvent? = nil,
         synchronous: Bool
     ) {
         // Avoid redundant pmset invocations if already in the requested state.
@@ -813,6 +859,9 @@ public final class AutoPowerController {
                     }
 
                     self.notifyStateChanged()
+                    if let event = notificationEvent, self.settings.isNotificationsEnabled {
+                        self.onAutomaticPowerTransition?(event)
+                    }
                 }
                 if synchronous || Thread.isMainThread {
                     finish()
@@ -829,6 +878,9 @@ public final class AutoPowerController {
                     }
                     self.lastError = error.localizedDescription
                     self.notifyStateChanged()
+                    if let event = notificationEvent, self.settings.isNotificationsEnabled {
+                        self.onAutomaticPowerTransition?(event)
+                    }
                 }
                 if synchronous || Thread.isMainThread {
                     fail()

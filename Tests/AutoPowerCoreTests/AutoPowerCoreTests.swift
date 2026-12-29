@@ -125,12 +125,14 @@ private final class InMemorySettingsStore: AutoPowerSettingsStore {
     var cpuSustainedDurationSeconds: TimeInterval = 60.0
     var cpuSpikeCooldownSeconds: TimeInterval = 30.0
     var triggerPolicy: TriggerPolicy = .either
+    var isNotificationsEnabled: Bool = true
 
     var assumedDeltaWatts: Double = 2.5
     var gridEmissionFactorGramsPerKWh: Double = 708.0
     var nominalPackWattHours: Double = 52.6
     var savingsDayKey: String = ""
     var dailyAutoLowPowerSeconds: TimeInterval = 0
+    var lifetimeAutoLowPowerSeconds: TimeInterval = 0
 }
 
 private final class FakeOneShotTimerScheduler: OneShotTimerScheduling {
@@ -547,15 +549,69 @@ final class AutoPowerCoreTests: XCTestCase {
         let afterMidnight = cal.date(from: DateComponents(year: 2026, month: 12, day: 30, hour: 0, minute: 15, second: 0))!
 
         tracker.beginAutoLowPowerSession(at: beforeMidnight)
-        // At 23:55 -> 5 minutes recorded for Dec 29
+        // At 23:55 -> 5 minutes recorded for Dec 29 and lifetime
         let dec29Snap = tracker.snapshot(at: beforeMidnight.addingTimeInterval(300))
         XCTAssertEqual(dec29Snap.dayKey, "2026-12-29")
         XCTAssertEqual(dec29Snap.autoLowPowerSeconds, 300, accuracy: 0.1)
+        XCTAssertEqual(dec29Snap.lifetimeAutoLowPowerSeconds, 300, accuracy: 0.1)
 
-        // Session ends at 00:15 on Dec 30 -> only post-midnight 15 min (900s) belongs to Dec 30
+        // Session ends at 00:15 on Dec 30 -> today has only post-midnight 15 min (900s),
+        // while lifetime preserves the entire 25 min (1500s) across midnight!
         tracker.endAutoLowPowerSession(at: afterMidnight)
         let dec30Snap = tracker.snapshot(at: afterMidnight)
         XCTAssertEqual(dec30Snap.dayKey, "2026-12-30")
         XCTAssertEqual(dec30Snap.autoLowPowerSeconds, 900, accuracy: 0.1)
+        XCTAssertEqual(dec30Snap.lifetimeAutoLowPowerSeconds, 1500, accuracy: 0.1)
+        XCTAssertEqual(dec30Snap.lifetimeWattHoursSaved, (1500.0 / 3600.0) * 2.5, accuracy: 0.001)
+        XCTAssertFalse(dec30Snap.lifetimeFunEquivalent.isEmpty)
+    }
+
+    func testAutomaticPowerTransitionNotificationsAndToggle() {
+        let h = makeHarness(
+            batteryMode: .normal,
+            powerSource: .battery,
+            threshold: 300,
+            lowCPUEnabled: true,
+            triggerPolicy: .either,
+            cpuThreshold: 25.0,
+            cpuSustained: 60.0
+        )
+        var events: [PowerTransitionEvent] = []
+        h.controller.onAutomaticPowerTransition = { events.append($0) }
+        h.controller.start()
+
+        // Low-CPU trigger emits descriptive notification
+        h.cpu.emit(usagePercent: 10.0)
+        currentTime = currentTime.addingTimeInterval(60)
+        h.cpu.emit(usagePercent: 10.0)
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events[0].targetMode, .lowPower)
+        XCTAssertTrue(events[0].body.contains("CPU usage below 25% for 1m"))
+
+        // Keyboard wake emits restore notification
+        currentTime = currentTime.addingTimeInterval(5)
+        h.input.emit(.keyboard)
+        XCTAssertEqual(events.count, 2)
+        XCTAssertEqual(events[1].targetMode, .normal)
+        XCTAssertTrue(events[1].body.contains("Keyboard activity detected"))
+
+        // Idle trigger emits idle notification, then CPU spike wakes back to Normal
+        currentTime = currentTime.addingTimeInterval(300)
+        h.timer.fire()
+        XCTAssertEqual(events.count, 3)
+        XCTAssertTrue(events[2].body.contains("Inactive for 5m"))
+
+        currentTime = currentTime.addingTimeInterval(10)
+        h.cpu.emit(usagePercent: 35.0)
+        XCTAssertEqual(events.count, 4)
+        XCTAssertEqual(events[3].targetMode, .normal)
+        XCTAssertTrue(events[3].body.contains("CPU usage rose to 35%"))
+
+        // Disabling notifications suppresses events without blocking power transitions
+        h.controller.setNotificationsEnabled(false)
+        currentTime = currentTime.addingTimeInterval(300)
+        h.timer.fire()
+        XCTAssertEqual(h.controller.state.batteryPowerMode, .lowPower)
+        XCTAssertEqual(events.count, 4)
     }
 }

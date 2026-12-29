@@ -7,6 +7,12 @@ public struct DailySavingsSnapshot: Equatable, Sendable {
     public let estimatedWattHoursSaved: Double
     public let estimatedBatteryPercentSaved: Double
     public let estimatedCO2GramsSaved: Double
+
+    // Lifetime cumulative totals (survive midnight rollover)
+    public let lifetimeAutoLowPowerSeconds: TimeInterval
+    public let lifetimeWattHoursSaved: Double
+    public let lifetimeCO2GramsSaved: Double
+
     public let assumedDeltaWatts: Double
     public let gridEmissionFactorGramsPerKWh: Double
     public let nominalPackWattHours: Double
@@ -17,6 +23,9 @@ public struct DailySavingsSnapshot: Equatable, Sendable {
         estimatedWattHoursSaved: Double,
         estimatedBatteryPercentSaved: Double,
         estimatedCO2GramsSaved: Double,
+        lifetimeAutoLowPowerSeconds: TimeInterval = 0,
+        lifetimeWattHoursSaved: Double = 0,
+        lifetimeCO2GramsSaved: Double = 0,
         assumedDeltaWatts: Double,
         gridEmissionFactorGramsPerKWh: Double,
         nominalPackWattHours: Double
@@ -26,14 +35,35 @@ public struct DailySavingsSnapshot: Equatable, Sendable {
         self.estimatedWattHoursSaved = estimatedWattHoursSaved
         self.estimatedBatteryPercentSaved = estimatedBatteryPercentSaved
         self.estimatedCO2GramsSaved = estimatedCO2GramsSaved
+        self.lifetimeAutoLowPowerSeconds = lifetimeAutoLowPowerSeconds
+        self.lifetimeWattHoursSaved = lifetimeWattHoursSaved
+        self.lifetimeCO2GramsSaved = lifetimeCO2GramsSaved
         self.assumedDeltaWatts = assumedDeltaWatts
         self.gridEmissionFactorGramsPerKWh = gridEmissionFactorGramsPerKWh
         self.nominalPackWattHours = nominalPackWattHours
     }
+
+    /// Formats lifetime CO2 as grams below 1 kg and kilograms at 1 kg+.
+    public var formattedLifetimeCO2: String {
+        if lifetimeCO2GramsSaved >= 1000.0 {
+            return String(format: "%.2f kg", lifetimeCO2GramsSaved / 1000.0)
+        }
+        return String(format: "%.1f g", lifetimeCO2GramsSaved)
+    }
+
+    /// Fun, directional real-world equivalent for lifetime savings (~12 Wh per smartphone charge, ~120 gCO2/km car).
+    public var lifetimeFunEquivalent: String {
+        let phoneCharges = lifetimeWattHoursSaved / 12.0
+        let carMeters = lifetimeCO2GramsSaved / 0.12
+        if carMeters >= 1000.0 {
+            return String(format: "≈ %.1f phone charges • %.1f km car", phoneCharges, carMeters / 1000.0)
+        }
+        return String(format: "≈ %.1f phone charges • %d m car", phoneCharges, Int(carMeters.rounded()))
+    }
 }
 
-/// Tracks cumulative time spent strictly in AutoPower-triggered Low Power Mode per local calendar day.
-/// Excludes manual and OS-triggered Low Power Mode, and resets cleanly at local midnight.
+/// Tracks cumulative time spent strictly in AutoPower-triggered Low Power Mode per local calendar day
+/// and across lifetime usage. Excludes manual/OS Low Power Mode and sleep, and rolls over cleanly at local midnight.
 public final class DailySavingsTracker {
     private let settings: AutoPowerSettingsStore
     private let calendar: Calendar
@@ -66,30 +96,38 @@ public final class DailySavingsTracker {
 
     public func snapshot(at date: Date) -> DailySavingsSnapshot {
         rolloverIfNeeded(now: date)
-        var totalSeconds = settings.dailyAutoLowPowerSeconds
-        if let start = activeSessionStart {
-            let todayStart = calendar.startOfDay(for: date)
-            let effectiveStart = max(start, todayStart)
-            if date > effectiveStart {
-                totalSeconds += date.timeIntervalSince(effectiveStart)
-            }
+
+        var todaySeconds = settings.dailyAutoLowPowerSeconds
+        var lifetimeSeconds = settings.lifetimeAutoLowPowerSeconds
+
+        if let start = activeSessionStart, date > start {
+            let liveElapsed = date.timeIntervalSince(start)
+            todaySeconds += liveElapsed
+            lifetimeSeconds += liveElapsed
         }
 
         let deltaWatts = settings.assumedDeltaWatts
         let emissionFactor = settings.gridEmissionFactorGramsPerKWh
         let packWh = max(1.0, settings.nominalPackWattHours)
 
-        let hours = totalSeconds / 3600.0
-        let whSaved = hours * deltaWatts
-        let batteryPercent = (whSaved / packWh) * 100.0
-        let co2Grams = (whSaved / 1000.0) * emissionFactor
+        let todayHours = todaySeconds / 3600.0
+        let todayWh = todayHours * deltaWatts
+        let todayBattPct = (todayWh / packWh) * 100.0
+        let todayCO2 = (todayWh / 1000.0) * emissionFactor
+
+        let lifetimeHours = lifetimeSeconds / 3600.0
+        let lifetimeWh = lifetimeHours * deltaWatts
+        let lifetimeCO2 = (lifetimeWh / 1000.0) * emissionFactor
 
         return DailySavingsSnapshot(
             dayKey: settings.savingsDayKey,
-            autoLowPowerSeconds: totalSeconds,
-            estimatedWattHoursSaved: whSaved,
-            estimatedBatteryPercentSaved: batteryPercent,
-            estimatedCO2GramsSaved: co2Grams,
+            autoLowPowerSeconds: todaySeconds,
+            estimatedWattHoursSaved: todayWh,
+            estimatedBatteryPercentSaved: todayBattPct,
+            estimatedCO2GramsSaved: todayCO2,
+            lifetimeAutoLowPowerSeconds: lifetimeSeconds,
+            lifetimeWattHoursSaved: lifetimeWh,
+            lifetimeCO2GramsSaved: lifetimeCO2,
             assumedDeltaWatts: deltaWatts,
             gridEmissionFactorGramsPerKWh: emissionFactor,
             nominalPackWattHours: packWh
@@ -99,24 +137,29 @@ public final class DailySavingsTracker {
     public func resetToday(at date: Date) {
         settings.savingsDayKey = dayKey(for: date)
         settings.dailyAutoLowPowerSeconds = 0
-        if activeSessionStart != nil {
+        if let start = activeSessionStart, date > start {
+            // Preserve elapsed seconds in lifetime before resetting today's session clock.
+            settings.lifetimeAutoLowPowerSeconds += date.timeIntervalSince(start)
             activeSessionStart = date
         }
     }
 
     private func recordInterval(from start: Date, to end: Date) {
         let currentKey = dayKey(for: end)
-        if settings.savingsDayKey != currentKey {
+        let crossedMidnight = (settings.savingsDayKey != currentKey)
+        if crossedMidnight {
             settings.savingsDayKey = currentKey
             settings.dailyAutoLowPowerSeconds = 0
         }
         guard end > start else { return }
 
-        // If the session spanned local midnight, count only the portion belonging to `end`'s calendar day.
+        let totalElapsed = end.timeIntervalSince(start)
+        settings.lifetimeAutoLowPowerSeconds += totalElapsed
+
         let todayStart = calendar.startOfDay(for: end)
-        let effectiveStart = max(start, todayStart)
-        let elapsed = max(0, end.timeIntervalSince(effectiveStart))
-        settings.dailyAutoLowPowerSeconds += elapsed
+        let effectiveDailyStart = max(start, todayStart)
+        let dailyElapsed = max(0, end.timeIntervalSince(effectiveDailyStart))
+        settings.dailyAutoLowPowerSeconds += dailyElapsed
     }
 
     private func rolloverIfNeeded(now: Date) {
@@ -127,6 +170,8 @@ public final class DailySavingsTracker {
             if let start = activeSessionStart {
                 let todayStart = calendar.startOfDay(for: now)
                 if start < todayStart {
+                    // Persist pre-midnight portion into lifetime before moving activeSessionStart to midnight.
+                    settings.lifetimeAutoLowPowerSeconds += todayStart.timeIntervalSince(start)
                     activeSessionStart = todayStart
                 }
             }
@@ -144,7 +189,6 @@ public final class DailySavingsTracker {
 
 public enum BatteryPackSpecReader {
     /// Best-effort read of nominal battery pack Wh from IOKit `AppleSmartBattery` (`DesignCapacity` in mAh).
-    /// Returns nil if unavailable so caller can fall back to the configured default.
     public static func readNominalWattHours() -> Double? {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
         guard service != 0 else { return nil }

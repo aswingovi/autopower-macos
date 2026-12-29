@@ -30,7 +30,8 @@ let package = Package(
             dependencies: ["AutoPowerCore"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
-                .linkedFramework("ServiceManagement")
+                .linkedFramework("ServiceManagement"),
+                .linkedFramework("UserNotifications")
             ]
         ),
         .testTarget(

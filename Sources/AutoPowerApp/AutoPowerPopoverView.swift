@@ -27,34 +27,40 @@ struct AutoPowerPopoverView: View {
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             headerSection
             setupBannersIfNeeded
             savingsCard
             triggerControlsCard
             footerSection
         }
-        .padding(12)
-        .frame(width: 312)
+        .padding(10)
+        .frame(width: 316)
+        .fixedSize(horizontal: false, vertical: true)
         .background(.regularMaterial)
     }
 
     // MARK: - Header
 
     private var headerSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 Image(systemName: statusSymbolName)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(statusTint)
                     .frame(width: 24, height: 24)
                     .background(statusTint.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("AutoPower")
-                        .font(.system(size: 13, weight: .semibold))
+                VStack(alignment: .leading, spacing: 0.5) {
+                    HStack(spacing: 4) {
+                        Text("AutoPower")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("by Stillform Tools")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
                     Text(vm.state.effectiveStatusSummary)
-                        .font(.system(size: 11))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -70,7 +76,7 @@ struct AutoPowerPopoverView: View {
                 .controlSize(.small)
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 statusPill(
                     icon: vm.state.batteryPowerMode == .lowPower ? "leaf.fill" : "bolt.fill",
                     text: vm.state.batteryPowerMode.shortName,
@@ -97,16 +103,15 @@ struct AutoPowerPopoverView: View {
             }
 
             if let error = vm.state.lastError, !error.isEmpty {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10))
+                        .font(.system(size: 9.5))
                         .foregroundStyle(.orange)
                     Text(error)
-                        .font(.system(size: 10))
+                        .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
-                .padding(.top, 2)
             }
         }
     }
@@ -119,7 +124,7 @@ struct AutoPowerPopoverView: View {
         let needsAuth = !vm.state.isAuthorizedForPowerControl
 
         if needsInput || needsAuth {
-            VStack(spacing: 6) {
+            VStack(spacing: 5) {
                 if needsInput {
                     Button {
                         vm.onRequestGrantInputPermission?()
@@ -129,13 +134,13 @@ struct AutoPowerPopoverView: View {
                             Text("Grant Input Monitoring Permission…")
                             Spacer()
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 10))
+                                .font(.system(size: 9.5))
                         }
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 10.5, weight: .medium))
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 5)
                         .frame(maxWidth: .infinity)
-                        .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
@@ -149,13 +154,13 @@ struct AutoPowerPopoverView: View {
                             Text("Authorize Power Control (One-Time)…")
                             Spacer()
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 10))
+                                .font(.system(size: 9.5))
                         }
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 10.5, weight: .medium))
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 5)
                         .frame(maxWidth: .infinity)
-                        .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
@@ -163,10 +168,10 @@ struct AutoPowerPopoverView: View {
         }
     }
 
-    // MARK: - Daily Savings Card
+    // MARK: - Today + Lifetime Savings Card
 
     private var savingsCard: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Label("Today's Estimated Savings", systemImage: "leaf.circle.fill")
                     .font(.system(size: 11, weight: .semibold))
@@ -178,7 +183,7 @@ struct AutoPowerPopoverView: View {
                     .help("Time spent in AutoPower-triggered Low Power Mode today")
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 savingsMetric(
                     value: String(format: "%.2f Wh", vm.liveSavings.estimatedWattHoursSaved),
                     label: "Energy"
@@ -193,9 +198,29 @@ struct AutoPowerPopoverView: View {
                 )
             }
 
+            // Lifetime cumulative strip
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text("Lifetime (fun est.):")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text(String(format: "%.2f Wh • %@", vm.liveSavings.lifetimeWattHoursSaved, vm.liveSavings.formattedLifetimeCO2))
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                }
+                Text(vm.liveSavings.lifetimeFunEquivalent)
+                    .font(.system(size: 9))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
             HStack {
-                Text("Rough estimate (\(String(format: "%.1f", vm.liveSavings.assumedDeltaWatts))W Δ • \(Int(vm.liveSavings.gridEmissionFactorGramsPerKWh)) g/kWh)")
-                    .font(.system(size: 9.5))
+                Text("Rough est. (\(String(format: "%.1f", vm.liveSavings.assumedDeltaWatts))W Δ • \(Int(vm.liveSavings.gridEmissionFactorGramsPerKWh)) g/kWh)")
+                    .font(.system(size: 9))
                     .foregroundStyle(.tertiary)
                 Spacer()
                 Button(showEstimatorSettings ? "Done" : "Tune") {
@@ -203,20 +228,20 @@ struct AutoPowerPopoverView: View {
                         showEstimatorSettings.toggle()
                     }
                 }
-                .font(.system(size: 10, weight: .medium))
+                .font(.system(size: 9.5, weight: .medium))
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.accentColor)
             }
 
             if showEstimatorSettings {
                 Divider()
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 5) {
                     HStack {
                         Text("Assumed LPM Savings")
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 10))
                         Spacer()
                         Text(String(format: "%.1f W", vm.state.dailySavings.assumedDeltaWatts))
-                            .font(.system(size: 10.5, design: .monospaced))
+                            .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
                     Slider(
@@ -231,10 +256,10 @@ struct AutoPowerPopoverView: View {
 
                     HStack {
                         Text("Grid CO₂ Factor")
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 10))
                         Spacer()
                         Text("\(Int(vm.state.dailySavings.gridEmissionFactorGramsPerKWh)) g/kWh")
-                            .font(.system(size: 10.5, design: .monospaced))
+                            .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
                     HStack(spacing: 4) {
@@ -246,34 +271,33 @@ struct AutoPowerPopoverView: View {
 
                     HStack {
                         Text("Pack: \(String(format: "%.1f", vm.state.dailySavings.nominalPackWattHours)) Wh")
-                            .font(.system(size: 10))
+                            .font(.system(size: 9.5))
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button("Reset Today") {
                             vm.controller.resetTodaySavings()
                         }
-                        .font(.system(size: 10))
+                        .font(.system(size: 9.5))
                         .buttonStyle(.plain)
                         .foregroundStyle(.red.opacity(0.85))
                     }
                 }
             }
         }
-        .padding(9)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .padding(8)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     // MARK: - Trigger Controls Card
 
     private var triggerControlsCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            // Keyboard Idle Threshold
+        VStack(alignment: .leading, spacing: 7) {
             HStack {
                 Text("Idle Threshold")
                     .font(.system(size: 11, weight: .semibold))
                 Spacer()
                 Text(DurationFormatter.formatCompact(vm.state.inactivityThresholdSeconds))
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
 
@@ -294,25 +318,41 @@ struct AutoPowerPopoverView: View {
                 }
             }
 
-            Toggle(isOn: Binding(
-                get: { vm.state.includeMouseActivity },
-                set: { vm.controller.setIncludeMouseActivity($0) }
-            )) {
-                Text("Count mouse activity as active")
-                    .font(.system(size: 11))
+            HStack {
+                Toggle(isOn: Binding(
+                    get: { vm.state.includeMouseActivity },
+                    set: { vm.controller.setIncludeMouseActivity($0) }
+                )) {
+                    Text("Mouse counts as active")
+                        .font(.system(size: 10.5))
+                }
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+
+                Spacer()
+
+                Toggle(isOn: Binding(
+                    get: { vm.state.isNotificationsEnabled },
+                    set: { enabled in
+                        vm.controller.setNotificationsEnabled(enabled)
+                        vm.onNotificationsToggled?(enabled)
+                    }
+                )) {
+                    Text("Notifications")
+                        .font(.system(size: 10.5))
+                }
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
             }
-            .toggleStyle(.checkbox)
-            .controlSize(.small)
 
             Divider()
 
-            // Low-CPU Trigger
             HStack {
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 0.5) {
                     Text("Low-CPU Trigger")
                         .font(.system(size: 11, weight: .semibold))
                     Text("Sampled every 8s on battery only")
-                        .font(.system(size: 9.5))
+                        .font(.system(size: 9))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -326,8 +366,7 @@ struct AutoPowerPopoverView: View {
             }
 
             if vm.state.isLowCPUTriggerEnabled {
-                VStack(alignment: .leading, spacing: 7) {
-                    // Policy Picker
+                VStack(alignment: .leading, spacing: 6) {
                     Picker("Policy", selection: Binding(
                         get: { vm.state.triggerPolicy },
                         set: { vm.controller.setTriggerPolicy($0) }
@@ -339,14 +378,13 @@ struct AutoPowerPopoverView: View {
                     .pickerStyle(.segmented)
                     .controlSize(.small)
 
-                    // CPU Threshold Slider
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 1) {
                         HStack {
                             Text("CPU Threshold")
-                                .font(.system(size: 10.5))
+                                .font(.system(size: 10))
                             Spacer()
                             Text("≤ \(Int(vm.state.cpuThresholdPercent.rounded()))%")
-                                .font(.system(size: 10.5, design: .monospaced))
+                                .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         }
                         Slider(
@@ -360,10 +398,9 @@ struct AutoPowerPopoverView: View {
                         .controlSize(.mini)
                     }
 
-                    // Sustained Duration
                     HStack(spacing: 4) {
                         Text("Sustain")
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                             .frame(width: 44, alignment: .leading)
                         ForEach(sustainedPresets, id: \.seconds) { preset in
@@ -376,10 +413,9 @@ struct AutoPowerPopoverView: View {
                         }
                     }
 
-                    // Spike Cooldown
                     HStack(spacing: 4) {
                         Text("Cooldown")
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                             .frame(width: 52, alignment: .leading)
                         ForEach(cooldownPresets, id: \.seconds) { preset in
@@ -392,18 +428,16 @@ struct AutoPowerPopoverView: View {
                         }
                     }
                 }
-                .padding(.top, 2)
             }
         }
-        .padding(9)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .padding(8)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     // MARK: - Footer
 
     private var footerSection: some View {
-        VStack(spacing: 8) {
-            // Manual Mode Override
+        VStack(spacing: 7) {
             HStack(spacing: 6) {
                 manualModeButton(mode: .normal, icon: "bolt.fill", title: "Normal")
                 manualModeButton(mode: .lowPower, icon: "leaf.fill", title: "Low Power")
@@ -415,7 +449,7 @@ struct AutoPowerPopoverView: View {
                     set: { vm.toggleStartAtLogin($0) }
                 )) {
                     Text("Start at Login")
-                        .font(.system(size: 11))
+                        .font(.system(size: 10.5))
                 }
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
@@ -446,7 +480,7 @@ struct AutoPowerPopoverView: View {
                     }
                 } label: {
                     Label("Diagnostics", systemImage: "wrench.and.screwdriver")
-                        .font(.system(size: 11))
+                        .font(.system(size: 10.5))
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
@@ -454,7 +488,7 @@ struct AutoPowerPopoverView: View {
                 Button("Quit") {
                     vm.onRequestQuit?()
                 }
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: 10.5, weight: .medium))
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .padding(.leading, 4)
@@ -481,29 +515,29 @@ struct AutoPowerPopoverView: View {
     private func statusPill(icon: String, text: String, tint: Color) -> some View {
         HStack(spacing: 3) {
             Image(systemName: icon)
-                .font(.system(size: 9.5))
+                .font(.system(size: 9))
             Text(text)
-                .font(.system(size: 10, weight: .medium))
+                .font(.system(size: 9.5, weight: .medium))
         }
         .foregroundStyle(tint)
         .padding(.horizontal, 6)
-        .padding(.vertical, 2.5)
+        .padding(.vertical, 2)
         .background(tint.opacity(0.12), in: Capsule())
     }
 
     private func savingsMetric(value: String, label: String) -> some View {
-        VStack(spacing: 2) {
+        VStack(spacing: 1) {
             Text(value)
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
             Text(label)
-                .font(.system(size: 9.5))
+                .font(.system(size: 9))
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 5)
+        .padding(.vertical, 4)
         .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 
@@ -512,7 +546,7 @@ struct AutoPowerPopoverView: View {
             Text(title)
                 .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 4)
+                .padding(.vertical, 3.5)
                 .background(
                     isSelected ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.05),
                     in: RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -537,12 +571,12 @@ struct AutoPowerPopoverView: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 10))
                 Text(title)
-                    .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                    .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
+            .padding(.vertical, 5.5)
             .background(
                 isActive ? tint.opacity(0.18) : Color.primary.opacity(0.06),
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
