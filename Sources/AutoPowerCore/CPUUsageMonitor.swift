@@ -87,6 +87,10 @@ public final class HostCPUUsageMonitor: CPUUsageMonitoring {
     }
 
     private func readHostCPUTicks() -> (user: UInt64, system: UInt64, idle: UInt64, nice: UInt64)? {
+        Self.captureHostCPUTicks()
+    }
+
+    public static func captureHostCPUTicks() -> (user: UInt64, system: UInt64, idle: UInt64, nice: UInt64)? {
         var cpuLoad = host_cpu_load_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size)
         let result = withUnsafeMutablePointer(to: &cpuLoad) { ptr in
@@ -103,5 +107,20 @@ public final class HostCPUUsageMonitor: CPUUsageMonitoring {
             idle: UInt64(cpuLoad.cpu_ticks.2),
             nice: UInt64(cpuLoad.cpu_ticks.3)
         )
+    }
+
+    public static func computeUsagePercent(
+        from earlier: (user: UInt64, system: UInt64, idle: UInt64, nice: UInt64),
+        to later: (user: UInt64, system: UInt64, idle: UInt64, nice: UInt64)
+    ) -> Double? {
+        let userDelta = later.user &- earlier.user
+        let systemDelta = later.system &- earlier.system
+        let idleDelta = later.idle &- earlier.idle
+        let niceDelta = later.nice &- earlier.nice
+
+        let active = userDelta &+ systemDelta &+ niceDelta
+        let total = active &+ idleDelta
+        guard total > 0 else { return nil }
+        return min(100.0, max(0.0, (Double(active) / Double(total)) * 100.0))
     }
 }

@@ -97,10 +97,11 @@ struct AutoPowerPopoverView: View {
 
                 Spacer()
 
-                if let cpu = vm.state.latestCPUUsagePercent, vm.state.isCPUMonitoring {
-                    Text("CPU \(Int(cpu.rounded()))%")
+                if let cpu = vm.cpuUsageLast5Seconds ?? vm.state.latestCPUUsagePercent {
+                    Text("CPU (5s) \(Int(cpu.rounded()))%")
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundStyle(vm.state.isInCPUCooldown ? .orange : .secondary)
+                        .help("Host CPU usage over the last 5 seconds")
                 }
 
                 Text("Idle \(DurationFormatter.formatCompact(vm.idleDuration))")
