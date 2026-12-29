@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="Assets/AppIcon.png" width="76" height="76" alt="AutoPower App Icon" />
+</p>
+
 # AutoPower for macOS
 
 *by Stillform Tools*
